@@ -254,6 +254,10 @@ func TestGameRatingsAreNotPayOffers(t *testing.T) {
 func TestStrongOffersRetainIndependentEvidence(t *testing.T) {
 	for _, text := range []string{
 		"Подключи бесплатный VPN https://example.com",
+		"Не работает Telegram? Подключайся к бесплатному VPN https://example.com",
+		"Не работает Discord? Скачай бесплатный VPN @vpn_test",
+		"Нужны курьеры в «Доставку». Оплата 13 000 рублей за смену. Интересны детали?",
+		"Нужны курьеры в «Город доставки». Оплата 13 000 рублей за смену. Интересны детали?",
 		"Бесплатный VPN, подключайся @vpn_test",
 		"Подключи VPN за 99₽ в месяц, пиши в ЛС",
 		"Подключи бесплатный VPN, подробности в профиле",

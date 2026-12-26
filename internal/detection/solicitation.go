@@ -3,6 +3,7 @@ package detection
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Renderings like «V.Р.N» and «в п н» survive ordinary word splitting.
@@ -16,6 +17,51 @@ var (
 	rublePrice     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])[1-9][0-9]{1,5}(?: [0-9]{3})?\s*(?:₽|р|руб(?:лей|ля|ль)?)(?:$|[^\pL\pN])`)
 	paidTask       = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + largePayment + `|[1-9][0-9]? ?[кk])(?:$|[^\pL\pN])`)
 )
+
+// SplitLeadingQuote consumes one balanced quotation, including nested
+// guillemets. A separate trailing sentence is never part of that quote.
+func SplitLeadingQuote(raw string) (body, rest string, ok bool) {
+	open, size := utf8.DecodeRuneInString(raw)
+	close := map[rune]rune{'«': '»', '“': '”', '„': '“', '‘': '’', '"': '"', '\'': '\''}[open]
+	if close == 0 {
+		return "", raw, false
+	}
+	depth := 1
+	for i, r := range raw[size:] {
+		switch r {
+		case close:
+			depth--
+			if depth == 0 {
+				return raw[size : size+i], raw[size+i+utf8.RuneLen(r):], true
+			}
+		case open:
+			depth++
+		}
+	}
+	return "", raw, false
+}
+
+// A quoted price, call to action or pitch can be the subject of a
+// question. Quoting only a brand in an otherwise explicit ad is different.
+func questionsQuotedPitch(raw string) bool {
+	for {
+		i := strings.IndexAny(raw, "«“„‘\"'")
+		if i < 0 {
+			return false
+		}
+		body, rest, ok := SplitLeadingQuote(raw[i:])
+		if !ok {
+			return true
+		}
+		q := normalize(body)
+		if containsLikelyLink(body) || compactOfferContactPattern.MatchString(body) ||
+			rublePrice.MatchString(body) || paidTask.MatchString(body) || quickPayment.MatchString(body) ||
+			vpnInvitation(q) || containsAny(q, "в лс", "в лич", "нужны", "ищем", "набираем", "продам", "закажи", "пишите", "подпишись", "бесплатн", "получи", "заработ", "подработ") {
+			return true
+		}
+		raw = rest
+	}
+}
 
 // IsAdDiscussion protects both local and semantic message evidence. An
 // independent advertising channel is assessed separately.
@@ -33,7 +79,7 @@ func IsAdDiscussion(m MessageContent) bool {
 		(containsOfferToken(text, "как", "где", "можно", "ли", "подскажите", "помогите", "получается", "почему") || strings.Contains(raw, "?")) {
 		return true
 	}
-	if strings.Contains(raw, "?") && strings.ContainsAny(raw, "«»“”„‘’\"") {
+	if strings.Contains(raw, "?") && questionsQuotedPitch(raw) {
 		return true
 	}
 	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatedPitch.MatchString(text) ||
@@ -52,6 +98,14 @@ func IsAdDiscussion(m MessageContent) bool {
 		return true
 	}
 	if vpnSpelling.MatchString(text) {
+		// A connectivity question can introduce a direct invitation. Only
+		// use the answer itself, after checking warnings and quoted material.
+		if _, answer, asked := strings.Cut(raw, "?"); asked {
+			a := normalize(answer)
+			if vpnSpelling.MatchString(a) && vpnInvitation(a) && !strings.Contains(answer, "?") && !containsOfferToken(a, "не", "как", "почему", "где", "ли") {
+				return false
+			}
+		}
 		if containsOfferToken(text, "где", "какой", "какая", "какие", "куда", "почему", "ли", "откуда", "как") &&
 			(strings.Contains(raw, "?") || containsAny(text, "скачать", "подключить", "установить", "настроить", "взять", "найти")) && !explicitVPNPitch(text) {
 			return true
@@ -63,9 +117,13 @@ func IsAdDiscussion(m MessageContent) bool {
 
 // An explicit invitation can direct users to a handle, DMs or a profile.
 // Keep independent performance and savings claims on the existing rule.
-func explicitVPNPitch(text string) bool {
+func vpnInvitation(text string) bool {
 	return containsOfferToken(text, "подключи", "подключите", "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите") ||
-		containsAny(text, "получи доступ", "получите доступ", "забудь про блокировки", "зачем платить", "хватит платить", "сливать деньги", "летает telegram", "только у нас", "летают все соц", "работают все соц")
+		containsAny(text, "получи доступ", "получите доступ")
+}
+
+func explicitVPNPitch(text string) bool {
+	return vpnInvitation(text) || containsAny(text, "забудь про блокировки", "зачем платить", "хватит платить", "сливать деньги", "летает telegram", "только у нас", "летают все соц", "работают все соц")
 }
 
 // Each new match is provisional. The model must independently support

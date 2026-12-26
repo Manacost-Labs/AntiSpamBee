@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"antispambee/internal/detection"
 	"antispambee/internal/events"
 )
 
@@ -527,6 +528,16 @@ func TestReportReplyPreservesQuotedAndCopiedEvidence(t *testing.T) {
 			report         bool
 		}{
 			{"/report «" + offer + "»", offer, true},
+			{"/report «Бесплатный VPN «Север», подключайся https://example.com»", "Бесплатный VPN «Север», подключайся https://example.com", true},
+			{"/report «Бесплатный VPN «Север», подключайся https://example.com»", "", true},
+			{"/report Реклама: " + offer, "Реклама: " + offer, true},
+			{"/report «Реклама: " + offer + "»", "Реклама: " + offer, true},
+			{`/report "Бесплатный VPN "Север", подключайся https://example.com"`, `Бесплатный VPN "Север", подключайся https://example.com`, true},
+			{"/report спам\n«" + offer + "»", offer, true},
+			{"/report Реклама: " + offer + ".", "Реклама: " + offer, true},
+			{"/report «Привет»! " + offer, "Привет", false},
+			{"/report > Привет\n" + offer, "Привет", false},
+			{"/report > Привет\n> спасибо", "", true},
 			{"/report@AntiSpamBeeBot \"" + offer + "\"", "", true},
 			{"/report " + offer, offer, true},
 			{"/report спам: “" + offer + "”", offer, true},
@@ -551,5 +562,62 @@ func TestReportReplyPreservesQuotedAndCopiedEvidence(t *testing.T) {
 				t.Errorf("%s %q reported=%d fallback=%d", chat, tc.text, store.reportedUser, f.calls)
 			}
 		}
+	}
+}
+
+func TestReportQuoteExtentThroughProcessor(t *testing.T) {
+	const ad = "Бесплатный VPN, подключайся https://example.com"
+	for _, tc := range []struct {
+		tail, entities string
+		report         bool
+	}{
+		{"Привет\n" + ad, `[{"type":"blockquote","offset":8,"length":6}]`, false},
+		{"👋 Привет\n" + ad, `[{"type":"expandable_blockquote","offset":8,"length":9}]`, false},
+		{"👋 Привет", `[{"type":"expandable_blockquote","offset":8,"length":9}]`, true},
+		{"> Привет\n" + ad, "[]", false},
+		{"«Привет» " + ad, "[]", false},
+		{"«" + ad + "»", "[]", true},
+		{"Привет\n" + ad, `[{"type":"blockquote","offset":8,"length":6},{"type":"text_link","offset":8,"length":6,"url":"https://quoted.example"}]`, false},
+	} {
+		for _, chat := range []int64{-1001, -1002} {
+			st := &recordingStore{}
+			p, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := &commandStoreStub{}
+			r, err := NewCommandRouter(cmd, &commandTelegramStub{}, p, 501, "AntiSpamBeeBot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"entities":%s,"reply_to_message":{"message_id":6,"from":{"id":19}}}}`, chat, "/report "+tc.tail, tc.entities))
+			if err = r.Process(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			if (cmd.reportedUser == 19) != tc.report || hasAction(st.outcome, ActionDeleteMessage) == tc.report {
+				t.Errorf("%q report=%d decision=%s", tc.tail, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
+			}
+			if !tc.report {
+				m := messageContent(event.Payload)
+				if m.HasBlockquote || strings.Contains(m.Text, "Привет") || len(m.URLs) != 1 || m.URLs[0] != "https://example.com" {
+					t.Errorf("unexpected remaining evidence %+v", m)
+				}
+			}
+		}
+	}
+}
+
+func TestReportRetainsOnlyUnquotedLinks(t *testing.T) {
+	text := "/report 👋 VPN\nтекст\nещё"
+	entities := []messageEntity{
+		{Type: "blockquote", Offset: 8, Length: 6},
+		{Type: "text_link", Offset: 11, Length: 3, URL: "https://first.example"},
+		{Type: "text_link", Offset: 15, Length: 5, URL: "https://middle.example"},
+		{Type: "expandable_blockquote", Offset: 21, Length: 3},
+		{Type: "text_link", Offset: 21, Length: 3, URL: "https://last.example"},
+	}
+	tail, kept := reportRemainder(text, "", entities)
+	if tail != "текст" || len(kept) != 1 || kept[0].URL != "https://middle.example" {
+		t.Fatalf("remainder=%q links=%v", tail, kept)
 	}
 }

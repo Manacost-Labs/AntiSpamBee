@@ -815,15 +815,11 @@ func behaviorErrorSignal() detection.Signal {
 }
 
 func messageContent(payload json.RawMessage) detection.MessageContent {
-	type entity struct {
-		Type string `json:"type"`
-		URL  string `json:"url"`
-	}
 	type message struct {
-		Text            string   `json:"text"`
-		Caption         string   `json:"caption"`
-		Entities        []entity `json:"entities"`
-		CaptionEntities []entity `json:"caption_entities"`
+		Text            string          `json:"text"`
+		Caption         string          `json:"caption"`
+		Entities        []messageEntity `json:"entities"`
+		CaptionEntities []messageEntity `json:"caption_entities"`
 		Poll            *struct {
 			Question string `json:"question"`
 			Options  []struct {
@@ -862,8 +858,9 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 		if candidate == nil {
 			continue
 		}
+		remaining, entities := reportRemainder(candidate.Text, "", candidate.Entities)
 		content := detection.MessageContent{
-			Text:    candidate.Text,
+			Text:    remaining,
 			Caption: candidate.Caption,
 		}
 		var extras []string
@@ -885,7 +882,7 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 			content.Text = strings.TrimSpace(content.Text + "\n" + strings.Join(extras, "\n"))
 			content.Structured = true
 		}
-		for _, entity := range append(candidate.Entities, candidate.CaptionEntities...) {
+		for _, entity := range append(entities, candidate.CaptionEntities...) {
 			if entity.Type == "blockquote" || entity.Type == "expandable_blockquote" {
 				content.HasBlockquote = true
 			}
