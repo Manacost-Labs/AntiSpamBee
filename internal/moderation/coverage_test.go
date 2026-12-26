@@ -126,3 +126,46 @@ func TestVPNQuestionsAreNotProofOfAnAdvertisingChannel(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileOfferTriggersReviewWhileUnrelatedMessageStaysSafe(t *testing.T) {
+	const job = "Быстрая работёнка 5000 рублей в ЛС"
+	clear := availableSignal(detection.SemanticProfileDetector, 0, 1, 0)
+	yes := availableSignal(detection.SemanticProfileDetector, .96, .96, 1)
+	yes.EvidenceExcerpt = job
+	for _, profile := range []detection.Profile{{Bio: job}, {PersonalChannel: &detection.PersonalChannel{RecentPosts: []string{job}}}} {
+		for _, tc := range []struct {
+			a, b detection.Signal
+			want ActionType
+		}{{clear, clear, ActionReview}, {yes, clear, ActionReview}, {yes, yes, ActionBanUser}} {
+			got := coverageDecision(t, "Добрый день", false, profile, tc.a, tc.b)
+			if got.Decision.AuthorizedAction != tc.want || (len(got.Actions) > 0) != (tc.want == ActionBanUser) {
+				t.Errorf("decision %s, expected %s", got.Decision.AuthorizedAction, tc.want)
+			}
+		}
+	}
+}
+
+func TestPublicNameOfferIsReviewedWithoutSendingOrdinaryNames(t *testing.T) {
+	for _, tc := range []struct {
+		first, last string
+		want        bool
+	}{
+		{"Быстрая работёнка", "5000 рублей в ЛС", true}, {"ВПН 99р/месяц", "Подключайся @free_vpn", true},
+		{"Григорий", "VPN", false}, {"Пётр", "Николаевич", false},
+	} {
+		store := &recordingStore{}
+		model := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, 0, 1, 0)}
+		proc, err := NewProcessor(store, &profileFetcherStub{}, detection.NewProfileDetector(), WithContentAnalyzer(model, &imageDownloaderStub{}, -1001), WithModerationOperations(-1001, []byte("test"), campaignStoreStub{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := `{"message":{"message_id":7,"from":{"id":42,"first_name":"` + tc.first + `","last_name":"` + tc.last + `"},"chat":{"type":"supergroup","id":-1001},"text":"Всем привет"}}`
+		if err = proc.Process(context.Background(), telegramEvent(payload)); err != nil {
+			t.Fatal(err)
+		}
+		out := store.outcome
+		if out.QueueReview != tc.want || len(out.Actions) > 0 {
+			t.Errorf("%s reviewed=%v decision=%s", tc.first, out.QueueReview, out.Decision.AuthorizedAction)
+		}
+	}
+}

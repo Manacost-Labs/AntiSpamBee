@@ -513,3 +513,28 @@ func TestClientSetMyCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestChannelPostRetainsHiddenLinksAndQuoteContext(t *testing.T) {
+	replies := []string{
+		`{"ok":true,"result":{"id":42,"type":"private","personal_chat":{"id":-100001}}}`,
+		`{"ok":true,"result":{"id":-100001,"type":"channel","username":"news"}}`,
+		`{"ok":true,"result":[{"text":"Бесплатный VPN","entities":[{"type":"text_link","url":"https://example.com/ref"}]},{"caption":"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс","caption_entities":[{"type":"blockquote","offset":0,"length":64}]}]}`,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, replies[0])
+		replies = replies[1:]
+	}))
+	defer server.Close()
+	c, err := NewClient(ClientConfig{Token: "test", BaseURL: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.FetchProfile(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posts := p.PersonalChannel.RecentPosts
+	if len(posts) != 2 || !strings.Contains(posts[0], "https://example.com/ref") || !detection.IsAdDiscussion(detection.MessageContent{Text: posts[1]}) {
+		t.Fatalf("incorrect post context: %q", posts)
+	}
+}

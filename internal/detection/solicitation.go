@@ -8,9 +8,10 @@ import (
 // Renderings like «V.Р.N» and «в п н» survive ordinary word splitting.
 // Require a transaction or direction to the advertiser in addition to the name.
 var (
-	vpnSpelling = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
-	rublePrice  = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])[1-9][0-9]{1,5}(?: [0-9]{3})?\s*(?:₽|р|руб(?:лей|ля|ль)?)(?:$|[^\pL\pN])`)
-	paidTask    = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + largePayment + `|[1-9][0-9]? ?[кk])(?:$|[^\pL\pN])`)
+	vpnPriceHandle = regexp.MustCompile(`(?i)(?:^|_)vpn_?[1-9][0-9]{1,4}(?:rub|rubles|r)(?:_|$)`)
+	vpnSpelling    = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
+	rublePrice     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])[1-9][0-9]{1,5}(?: [0-9]{3})?\s*(?:₽|р|руб(?:лей|ля|ль)?)(?:$|[^\pL\pN])`)
+	paidTask       = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + largePayment + `|[1-9][0-9]? ?[кk])(?:$|[^\pL\pN])`)
 )
 
 // IsAdDiscussion protects both local and semantic message evidence. An

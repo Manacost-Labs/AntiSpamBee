@@ -286,3 +286,25 @@ func TestProfileDetectorReturnsMissingWithoutPersonalChannel(t *testing.T) {
 		t.Error("matched rules is nil, want an explicit empty list")
 	}
 }
+
+func TestProfileReviewShowsTheOfferEvenWithoutModelSupport(t *testing.T) {
+	const job = "быстрая работенка 5000 рублей"
+	const vpn = "Лучший VPN за 99 рублей, подключайся @vpn_bot"
+	for _, tc := range []struct {
+		profile Profile
+		excerpt string
+	}{
+		{Profile{Bio: job}, job},
+		{Profile{Bio: vpn}, vpn},
+		{Profile{Bio: "Сделаю сайт. Пишите в ЛС"}, "Сделаю сайт. Пишите в ЛС"},
+		{Profile{PersonalChannel: &PersonalChannel{Title: job}}, job},
+		{Profile{PersonalChannel: &PersonalChannel{Description: vpn}}, vpn},
+		{Profile{PersonalChannel: &PersonalChannel{RecentPosts: []string{"Личный блог", job}}}, job},
+		{Profile{Username: "vpn_99rub_month"}, "vpn_99rub_month"},
+	} {
+		got := NewProfileDetector().Analyze(tc.profile)
+		if got.Score == nil || *got.Score < .9 || got.EvidenceExcerpt != tc.excerpt {
+			t.Errorf("expected review with offer for %q, got %+v", tc.excerpt, got)
+		}
+	}
+}

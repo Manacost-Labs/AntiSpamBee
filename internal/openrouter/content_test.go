@@ -264,3 +264,11 @@ func TestAnalyzeContentLive(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileWarningsCannotSupplyVerifiedPromotion(t *testing.T) {
+	const msg = "Как подключить VPN для игры? https://example.com"
+	sources := map[string]string{"channel_post_1": msg}
+	if validContentEvidence(detection.SemanticProfileDetector, contentVerdict{Verdict: "advertising", Source: "channel_post_1", Evidence: msg}, sources, nil) {
+		t.Error("verified question as a channel offer")
+	}
+}

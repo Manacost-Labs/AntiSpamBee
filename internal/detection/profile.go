@@ -50,6 +50,8 @@ type Signal struct {
 
 // Profile contains optional Telegram profile context.
 type Profile struct {
+	// Screen names locally. Only an offer excerpt belongs in review evidence.
+	DisplayName     string `json:"-"`
 	Username        string
 	Bio             string
 	PersonalChannel *PersonalChannel
@@ -83,13 +85,14 @@ func (d *ProfileDetector) Analyze(profile Profile) Signal {
 	base := Signal{
 		SchemaVersion:   "1",
 		Detector:        "profile.personal_channel",
-		DetectorVersion: "profile-v3",
+		DetectorVersion: "profile-v4",
 		Category:        "spam.profile",
 		ReasonCodes:     []string{},
 		MatchedRules:    []string{},
 		CreatedAt:       d.now().UTC(),
 	}
-	if profile.PersonalChannel == nil && strings.TrimSpace(profile.Bio) == "" {
+	excerpt, offerReasons := profileOffer(profile)
+	if excerpt == "" && profile.PersonalChannel == nil && strings.TrimSpace(profile.Bio) == "" {
 		base.Status = StatusMissing
 		base.Severity = SeverityInfo
 		base.ReasonCodes = []string{ReasonNoPersonalChannel}
@@ -236,6 +239,12 @@ func (d *ProfileDetector) Analyze(profile Profile) Signal {
 		}
 		rules = append(rules, restrictedRules...)
 	}
+	if excerpt != "" {
+		score = max(score, .95)
+		base.EvidenceExcerpt = excerpt
+		reasons = appendUnique(reasons, offerReasons...)
+		rules = append(rules, "PROFILE_DIRECT_OFFER")
+	}
 	if score > 1 {
 		score = 1
 	}
@@ -344,4 +353,40 @@ func profileCoverage(profile Profile) float64 {
 		return 0.5
 	}
 	return coverage
+}
+
+// profileOffer keeps the local hint review-only. A link in a different
+// post, an unrelated username or a channel title cannot complete a deal.
+func profileOffer(profile Profile) (string, []string) {
+	fields := []string{profile.Bio, profile.DisplayName}
+	if c := profile.PersonalChannel; c != nil {
+		fields = append(fields, c.Description, c.Title)
+		fields = append(fields, c.RecentPosts...)
+	}
+	for _, raw := range fields {
+		if raw == "" || IsAdDiscussion(MessageContent{Text: raw}) {
+			continue
+		}
+		link := containsLikelyLink(raw)
+		reasons := []string{}
+		if deal := offeredDeal(raw, link); deal != "" {
+			reasons = []string{ReasonCommercialPromotion, deal}
+		} else if score, why, _ := detectCompactOffers(raw, link, "PROFILE_"); score >= .9 {
+			reasons = why
+		} else if shortSolicitation(raw, link) {
+			reasons = []string{ReasonCommercialPromotion, ReasonShortSolicitation}
+		} else if raw == profile.DisplayName {
+			if score, why, _ := detectCommercialPromotion(raw, link, "PROFILE_"); score >= .9 {
+				reasons = why
+			}
+		}
+		if len(reasons) > 0 {
+			r := []rune(raw)
+			return string(r[:min(len(r), 300)]), reasons
+		}
+	}
+	if vpnPriceHandle.MatchString(profile.Username) {
+		return profile.Username, []string{ReasonCommercialPromotion, ReasonVPNPromotion}
+	}
+	return "", nil
 }

@@ -102,7 +102,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		return detection.Profile{}, fmt.Errorf("get Telegram user profile: %w", err)
 	}
 
-	profile := detection.Profile{Username: userChat.Username, Bio: userChat.Bio}
+	profile := detection.Profile{Username: userChat.Username, Bio: userChat.Bio, DisplayName: strings.TrimSpace(userChat.FirstName + " " + userChat.LastName)}
 	if userChat.PersonalChat == nil {
 		return profile, nil
 	}
@@ -111,7 +111,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 	if err := c.call(ctx, "getChat", struct {
 		ChatID int64 `json:"chat_id"`
 	}{ChatID: userChat.PersonalChat.ID}, &channel); err != nil {
-		return detection.Profile{}, fmt.Errorf("get Telegram personal channel: %w", err)
+		return profile, fmt.Errorf("get Telegram personal channel: %w", err)
 	}
 
 	var messages []message
@@ -119,7 +119,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		UserID int64 `json:"user_id"`
 		Limit  int   `json:"limit"`
 	}{UserID: userID, Limit: profilePostLimit}, &messages); err != nil {
-		return detection.Profile{}, fmt.Errorf("get Telegram personal channel messages: %w", err)
+		return profile, fmt.Errorf("get Telegram personal channel messages: %w", err)
 	}
 
 	posts := make([]string, 0, len(messages))
@@ -131,6 +131,20 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		text := message.Text
 		if text == "" {
 			text = message.Caption
+		}
+		quoted := false
+		for _, e := range append(message.Entities, message.CaptionEntities...) {
+			switch e.Type {
+			case "text_link":
+				if strings.HasPrefix(e.URL, "https://") || strings.HasPrefix(e.URL, "http://") {
+					text += " " + e.URL
+				}
+			case "blockquote", "expandable_blockquote":
+				quoted = true
+			}
+		}
+		if quoted {
+			text = "> " + text
 		}
 		// Keep media-only posts: omitting them could make a personal music/photo
 		// channel with one sponsored post look like an advertising-only channel.
@@ -594,13 +608,22 @@ type chat struct {
 }
 
 type chatFullInfo struct {
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
 	chat
 	Bio          string `json:"bio"`
 	Description  string `json:"description"`
 	PersonalChat *chat  `json:"personal_chat"`
 }
 
+type postEntity struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
 type message struct {
+	Entities        []postEntity `json:"entities"`
+	CaptionEntities []postEntity `json:"caption_entities"`
 	ImageAttachment
 	MessageID          int64             `json:"message_id"`
 	Text               string            `json:"text"`

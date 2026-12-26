@@ -253,10 +253,22 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 			profileFetchErr = err
 			profileSignal.Status = detection.StatusError
 			profileSignal.ReasonCodes = []string{detection.ReasonProfileFetchFailed}
-		} else {
-			profileContext = profile
-			profileSignal = p.detector.Analyze(profile)
 		}
+		if profile.DisplayName == "" {
+			profile.DisplayName = target.DisplayName
+		}
+		if profile.Username == "" {
+			profile.Username = target.Username
+		}
+		if err == nil || profile.DisplayName != "" || profile.Username != "" || profile.Bio != "" {
+			profileContext = profile
+			local := p.detector.Analyze(profile)
+			if err == nil || signalScore(local) >= .9 {
+				profileSignal = local
+			}
+		}
+		// Display names are not model input or part of the stored profile.
+		profileContext.DisplayName = ""
 	}
 	channelSignal := p.channels.Analyze(profileContext)
 	signals := []detection.Signal{messageSignal, profileSignal, channelSignal, p.channels.AnalyzeProhibited(profileContext)}
@@ -334,8 +346,10 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	// could recover the missing profile or message evidence. Keep independent
 	// signals in the retry decision, including strong Jev fallback evidence.
 	retryRisk := preliminary.RiskScore
-	if isShortPitch(messageSignal) {
-		preliminaryInput.Signals = slices.DeleteFunc(slices.Clone(signals), isShortPitch)
+	if isShortPitch(messageSignal) || profileSignal.EvidenceExcerpt != "" {
+		preliminaryInput.Signals = slices.DeleteFunc(slices.Clone(signals), func(s detection.Signal) bool {
+			return isShortPitch(s) || s.Detector == "profile.personal_channel" && s.EvidenceExcerpt != ""
+		})
 		retryRisk = p.decisions.Decide(preliminaryInput).RiskScore
 	}
 	if profileFetchErr != nil && retryRisk < 0.90 && isRetryableProfileError(profileFetchErr) {
@@ -836,14 +850,15 @@ func appendUniqueURL(values []string, value string) []string {
 }
 
 type moderationTarget struct {
-	ChatID             int64
-	UserID             int64
-	MessageID          int64
-	MessageDate        int64
-	ChatType           string
-	SenderChatID       int64
-	IsAutomaticForward bool
-	Kind               TargetKind
+	DisplayName, Username string
+	ChatID                int64
+	UserID                int64
+	MessageID             int64
+	MessageDate           int64
+	ChatType              string
+	SenderChatID          int64
+	IsAutomaticForward    bool
+	Kind                  TargetKind
 }
 
 func (t moderationTarget) isAdminOrigin() bool {
@@ -865,7 +880,10 @@ func (t moderationTarget) actionTarget() ActionTarget {
 
 func moderationTargetFrom(payload json.RawMessage) moderationTarget {
 	type sender struct {
-		ID int64 `json:"id"`
+		ID       int64  `json:"id"`
+		First    string `json:"first_name"`
+		Last     string `json:"last_name"`
+		Username string `json:"username"`
 	}
 	type chat struct {
 		ID   int64  `json:"id"`
@@ -905,6 +923,8 @@ func moderationTargetFrom(payload json.RawMessage) moderationTarget {
 		target := moderationTarget{MessageID: messageID, Kind: kind}
 		if senderValue != nil {
 			target.UserID = senderValue.ID
+			target.DisplayName = strings.TrimSpace(senderValue.First + " " + senderValue.Last)
+			target.Username = senderValue.Username
 		}
 		if chatValue != nil {
 			target.ChatID = chatValue.ID
