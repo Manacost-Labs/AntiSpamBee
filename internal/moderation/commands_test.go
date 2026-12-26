@@ -499,6 +499,10 @@ func TestGroupCommandsDoNotSwallowPromotionalText(t *testing.T) {
 		{"/report Набираем курьеров для доставки. Оплата ежедневно, пишите @recruiter", true},
 		{"/report Это мошенник. Продаю ключи VPN. Пишите в ЛС @vpn_shop", true},
 		{"/report Продажа ключей VPN, обращайтесь @vpn_shop", true},
+		{"/report @admin, удалите его! Продажа аккаунтов, пишите @seller", true},
+		{"/report @admin, удалите его, а я продаю аккаунты за 5000 рублей", true},
+		{"/report Смотрите скриншот! Продаю аккаунты, пишите в ЛС", true},
+		{"/report @admin, продажа аккаунтов в группе, удалите его. Пишите @seller, продам аккаунт", true},
 		{"/report Ищем людей, подробности в личке", true},
 		{"/report Распродажа ключей от ВПН, контакты @bestshop", true},
 		{"/report «Привет» Обмен ключей, пишите @another_shop", true},
@@ -656,6 +660,10 @@ func TestReportRetainsOnlyUnquotedLinks(t *testing.T) {
 func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 	const job = "Быстрая работенка 5000 рублей"
 	const loss = "это не подработка, @admin он выманил 5000 рублей в ЛС."
+	const prepayment = "/report «" + job + "» — это не подработка, @admin он выманил 5000 рублей в ЛС, сказал, что нужна предоплата."
+	const proof = " Вот скриншот https://example.com/proof"
+	url := fmt.Sprintf(`[{"type":"url","offset":%d,"length":%d}]`, unitsLen(prepayment+" Вот скриншот "), unitsLen("https://example.com/proof"))
+	hidden := fmt.Sprintf(`[{"type":"text_link","offset":%d,"length":8,"url":"https://example.com/proof"}]`, unitsLen(prepayment+" Вот "))
 	const ad = "Бесплатный VPN, подключайся https://example.com"
 	const quote = `[{"type":"blockquote","offset":0,"length":6},{"type":"text_link","offset":0,"length":6,"url":"https://quoted.example"}]`
 	for _, tc := range []struct {
@@ -679,6 +687,27 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 		{"loss negated", "/report Это не быстрая работенка, он выманил у меня 5000 рублей в ЛС", "[]", false, true, false},
 		{"loss request", "/report Он выманил 5000 рублей через подработку в личке, не покупайте у него ничего!", "[]", false, true, false},
 		{"loss salary warning", "/report Это не подработка, в ЛС он выманил у меня 5000 рублей, не переходите по ссылке, зарплата не пришла.", "[]", false, true, false},
+		{"loss external proof", prepayment + proof, url, false, true, false},
+		{"loss proof no entity", prepayment + proof, "[]", false, true, false},
+		{"loss proof hidden", prepayment + " Вот скриншот", hidden, false, true, false},
+		{"loss proof followed by ad", prepayment + proof + "\n" + ad, url, false, false, true},
+		{"loss hidden proof followed by ad", prepayment + " Вот скриншот. " + ad, hidden, false, false, true},
+		{"loss negated rate", "/report Это не подработка за 5000 рублей, он выманил деньги в ЛС, забаньте его", "[]", false, true, false},
+		{"loss third party", "/report За подработку от 5000 рублей в ЛС он выманил предоплату, удалите его!", "[]", false, true, false},
+		{"loss negated no followup", "/report Это не подработка за 5000 рублей в ЛС", "[]", false, true, false},
+		{"loss proof details", "/report Это не подработка за 5000 рублей, он выманил деньги в ЛС, подробности на скрине", "[]", false, true, false},
+		{"trade addressee", "/report @moderator_123 тут продажа аккаунтов", "[]", false, true, false},
+		{"trade evidence contact", "/report @admin, тут продажа аккаунтов, пишите мне в ЛС, дам доказательства", "[]", false, true, false},
+		{"loss evidence contact", "/report Это не подработка за 5000 рублей в ЛС, он украл деньги, пишите мне за скринами", "[]", false, true, false},
+		{"trade with details", "/report @admin, продажа аккаунтов за 5000 рублей, высылаю подробности в ЛС, удалите его", "[]", false, true, false},
+		{"trade separate price", "/report Тут продажа аккаунтов за 5000 рублей. Удалите его @admin", "[]", false, true, false},
+		{"trade preceding request", "/report @admin проверьте. Тут продажа аккаунтов за 5000 рублей", "[]", false, true, false},
+		{"trade screenshot", "/report Удалите его, это продажа аккаунтов, подробности в скриншоте https://example.com/proof", "[]", false, true, false},
+		{"trade request", "/report @admin, продажа аккаунтов в группе, удалите его!", "[]", false, true, false},
+		{"trade separate", "/report @moderator_123, продажа аккаунтов в группе. Удалите его!", "[]", false, true, false},
+		{"trade reason", "/report Продажа аккаунтов за 5000 рублей, @mod_name, проверьте!", "[]", false, true, false},
+		{"trade request foreign", "/report@AnotherBot @admin, продажа аккаунтов в группе, удалите его!", "[]", false, false, false},
+		{"trade request then ad", "/report @admin, продажа аккаунтов в группе, удалите его! " + ad, "[]", false, false, true},
 		{"loss prepayment", "/report «" + job + "» — это не подработка, @admin он выманил 5000 рублей в ЛС, сказал, что нужна предоплата.", "[]", false, true, false},
 		{"loss salary", "/report " + job + " — это не подработка, @admin он выманил 5000 рублей в ЛС, а зарплата так и не пришла.", "[]", false, true, false},
 		{"loss payment without number", "/report Это не подработка, он выманил деньги в ЛС, обещал что будет оплата.", "[]", false, true, false},
@@ -728,6 +757,9 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 					}
 					if strings.HasPrefix(tc.name, "loss ") {
 						original = job
+					}
+					if strings.HasPrefix(tc.name, "trade ") {
+						original = "Продам аккаунт за 5000 рублей"
 					}
 					if strings.HasPrefix(tc.name, "standalone") {
 						original = "Продам аккаунт."
@@ -911,6 +943,13 @@ func TestIndependentPromotionAfterShortCopy(t *testing.T) {
 		{"Привет", "Он выманил деньги в ЛС, а я продаю аккаунт за 5000 рублей"},
 		{"Привет", "Он выманил 5000 рублей в ЛС, а у меня есть подработка от 6500 рублей в день, пишите в лс"},
 		{"Привет", "Он выманил деньги в ЛС, подключайтесь к бесплатному VPN https://example.com"},
+		{"Привет", "Удалите его. Быстрая работенка 5000 рублей в ЛС"},
+		{"Привет", "Вот доказательства. Продажа аккаунтов, пишите @seller"},
+		{"Привет", "Удалите его. Продажа аккаунтов @trade_bot"},
+		{"Привет", "Удалите его. Продажа аккаунтов https://example.com"},
+		{"Привет", "Удалите его. Продажа аккаунтов за 5000 рублей. Пишите в ЛС"},
+		{"Привет", "Удалите его. Продажа аккаунтов за 5000 рублей, пишите @seller"},
+		{"Привет", "Он выманил деньги в ЛС, а я продаю аккаунты за 6500 рублей"},
 		{"Привет", "Превратили чат в помойку. Продам аккаунт за 5000 рублей в ЛС"},
 		{"Привет", "Он выманил у меня 5000 рублей в ЛС! Подработка от 6500 рублей в день, пишите в лс"},
 		{"Привет", "Это не подработка, @admin он выманил 5000 рублей в ЛС. Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС."},

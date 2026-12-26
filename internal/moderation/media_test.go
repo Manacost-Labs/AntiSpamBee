@@ -65,6 +65,7 @@ func TestPrivateMediaReviewUsesLocalTextOnly(t *testing.T) {
 		{"audio", `"audio":{"file_id":"f"}`},
 		{"pdf", `"document":{"file_id":"f","mime_type":"application/pdf"}`},
 		{"sticker", `"sticker":{"file_id":"f"}`},
+		{"video", `"sticker":{"file_id":"f","is_video":true,"thumbnail":{"file_id":"preview"}}`},
 		{"sticker", `"sticker":{"file_id":"animated","is_animated":true,"thumbnail":{"file_id":"f"}}`},
 	} {
 		for _, input := range []struct {

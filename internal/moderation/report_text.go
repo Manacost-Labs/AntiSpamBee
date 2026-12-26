@@ -196,15 +196,16 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 		sharedPrefix = maskReportEvidence(u, original)
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
-	// A report may give a reason without quoting any of the original.
-	// Screen the author's remaining evidence even after a valid copy.
-	if report && len(links) == 0 && !sharedPrefix {
-		authored := withoutLossNarrative(remaining)
-		evidence := authored != remaining || slices.Contains(u[commandEnd:], 0)
-		if reportLabel.MatchString(authored) || reportComment(authored, evidence) {
+	if report && remaining != "" && !sharedPrefix {
+		// Remove evidence and moderator-directed comments with their links
+		// before any price, handle or destination can count toward a sale.
+		if maskReportNarrative(u, links) {
+			remaining, links = u.Remaining(links)
+		}
+		if len(links) == 0 && (reportLabel.MatchString(remaining) ||
+			reportComment(remaining, slices.Contains(u[commandEnd:], 0))) {
 			return "", nil, false
 		}
-		remaining = authored
 	}
 	// Preserve the review-only treatment of a standalone quotation. Mixed
 	// messages supply only the author's own text and links to the models.
@@ -216,44 +217,67 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 
 // Distinguish the seller's own invitation from a reporter describing
 // a transaction. These are routing cues only, never proof for a ban.
-var (
-	sellerVoice   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|продажа|распродажа|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|набор|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|присылайте заявки|нужны курьеры|подработка от|подработка за|быстрая работ[её]нка|selling|hiring)(?:[^\pL]|$)`)
-	lossNarrative = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
-	contactCTA    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
-	reportContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
-	reportRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|мошенни|оскорб|спам|скам|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
+const (
+	sellerVerbs = `(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|присылайте заявки|нужны курьеры|selling|hiring)`
+	offerLabels = `(?:продажа|распродажа|набор|подработка от|подработка за|быстрая работ[её]нка)`
 )
 
-// Payment, contact and job words from a loss narrative must not be joined
-// into an invented offer. Keep independent sentences and explicit pitches,
-// including a sale on the same line. Never drop a destination URL.
-func withoutLossNarrative(text string) string {
-	if !lossNarrative.MatchString(text) {
-		return text
-	}
-	var kept strings.Builder
-	retain := func(sentence string) {
-		if !lossNarrative.MatchString(sentence) || messageURLPattern.MatchString(sentence) ||
-			hasSalesIntent(sentence) {
-			kept.WriteString(sentence)
-		} else {
-			kept.WriteByte(' ')
+var (
+	sellerVoice       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + sellerVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
+	saleLabel         = regexp.MustCompile(`(?i)(?:^|[^\pL])` + offerLabels + `(?:[^\pL]|$)`)
+	negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:(?:на)?пиши(?:те)?|` + salesInvitation + `|` + sellerVerbs + `|` + offerLabels + `)(?:[^\pL]|$)`)
+	proofLabel        = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:скрин(?:шот)?|пруф|доказательств|переписк)\pL*(?:[^\pL]|$)`)
+	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])пиши(?:те)?|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личку))(?:[^\pL]|$)`)
+	sellerContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|контакты|заявки|подробности|связь)[\s:—-]+` + salesHandle + `(?:[^\pL\pN_]|$)`)
+	addressed         = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
+	lossNarrative     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
+	contactCTA        = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
+	reportContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
+	reportRequest     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|мошенни|оскорб|спам|скам|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
+)
+
+// Work sentence by sentence so a separate pitch cannot borrow a moderator
+// mention, screenshot link or loss amount. A noun describing the infraction
+// ("продажа аккаунтов") alone is not the reporter offering to sell.
+func maskReportNarrative(u telegramapi.TextMask, links []messageEntity) bool {
+	text := u.Visible()
+	// A request can be in a separate sentence from the stated reason.
+	// Keep a listing if the author solicits contacts in another sentence.
+	describesReason := reportRequest.MatchString(text) && !directContact.MatchString(text)
+	changed := false
+	start, offset := 0, 0
+	visit := func(end int) {
+		sentence := text[start:end]
+		n := unitsLen(sentence)
+		// A separate listing with its own destination is independent.
+		// A leading handle can instead be the addressee of the report.
+		reason := false
+		if saleLabel.MatchString(sentence) {
+			destination := invitationHandle.MatchString(sentence) || reportContact.MatchString(sentence) ||
+				messageURLPattern.MatchString(sentence) || slices.ContainsFunc(links, func(e messageEntity) bool {
+				return e.Offset >= offset && e.Offset < offset+n
+			})
+			reason = addressed.MatchString(sentence) || (describesReason && !destination)
 		}
+		proof := proofLabel.MatchString(sentence)
+		if reason || lossNarrative.MatchString(sentence) || proof ||
+			reportRequest.MatchString(sentence) || negatedInvitation.MatchString(sentence) {
+			affirmative := negatedInvitation.ReplaceAllString(sentence, " ")
+			// "Пишите мне за скринами" offers to share evidence. An
+			// explicit redirect to another handle still needs screening.
+			outreach := sellerContact.MatchString(affirmative) || (!proof && directContact.MatchString(affirmative))
+			if !sellerVoice.MatchString(affirmative) && !outreach {
+				u.Remove(offset, n)
+				changed = true
+			}
+		}
+		start, offset = end, offset+n
 	}
-	start := 0
 	for _, end := range sentenceEnd.FindAllStringIndex(text, -1) {
-		retain(text[start:end[1]])
-		start = end[1]
+		visit(end[1])
 	}
-	retain(text[start:])
-	return strings.TrimSpace(kept.String())
-}
-
-var negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:` + salesInvitation + `|быстрая работ[её]нка|продаю|продам|куплю|предлагаю|покупаю)(?:[^\pL]|$)`)
-
-func hasSalesIntent(text string) bool {
-	authored := negatedInvitation.ReplaceAllString(text, " ")
-	return sellerVoice.MatchString(authored) || invitationVerb.MatchString(authored)
+	visit(len(text))
+	return changed
 }
 
 // A zero local score says nothing about whether a seller is soliciting
@@ -262,8 +286,10 @@ func hasSalesIntent(text string) bool {
 func reportComment(text string, hasEvidence bool) bool {
 	contact := invitationHandle.MatchString(text) || reportContact.MatchString(text)
 	request := reportRequest.MatchString(text)
+	affirmative := negatedInvitation.ReplaceAllString(text, " ")
+	hasSalesIntent := sellerVoice.MatchString(affirmative) || saleLabel.MatchString(affirmative)
 	if messageURLPattern.MatchString(text) || continuesOffer(text) ||
-		(hasSalesIntent(text) && (contact || !request)) {
+		(hasSalesIntent && (contact || !request)) {
 		return false
 	}
 	// A previous quote cannot explain a separate "пишите @seller".

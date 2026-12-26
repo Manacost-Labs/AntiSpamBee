@@ -74,6 +74,12 @@ func (u TextMask) Unquoted(start int, entities []MessageEntity) (string, []Messa
 		}
 	}
 	u.removeQuotedLines(start)
+	return u.Remaining(entities)
+}
+
+// Remaining applies the current mask to both text and link ranges. This can
+// also be called after removing additional spans in Telegram coordinates.
+func (u TextMask) Remaining(entities []MessageEntity) (string, []MessageEntity) {
 	if !slices.Contains(u, uint16(0)) {
 		return u.Visible(), entities
 	}
