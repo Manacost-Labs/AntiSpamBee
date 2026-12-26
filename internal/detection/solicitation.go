@@ -96,7 +96,7 @@ func IsAdDiscussion(m MessageContent) bool {
 	if strings.Contains(raw, "?") && questionsQuotedPitch(raw) {
 		return true
 	}
-	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatesOffer(text) ||
+	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatesOffer(raw, text) ||
 		containsAny(text, "как пожаловаться", "пожалуйтесь", "типичный обман", "не покупайте", "это развод",
 			"это скам", "не ведитесь", "не нажимайте", "что за спам", "осторожно скам",
 			"кому еще такое", "кто еще получил", "кто то еще такое получил", "разбор мошен", "пример сообщения", "сообщение от незнакомца") ||
@@ -149,7 +149,7 @@ func IsAdDiscussion(m MessageContent) bool {
 // An explicit invitation can direct users to a handle, DMs or a profile.
 // Keep independent performance and savings claims on the existing rule.
 func vpnInvitation(text string) bool {
-	return containsOfferToken(text, "подключи", "подключите", "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите") ||
+	return containsOfferToken(text, "подключи", "подключите", "подключись", "подключитесь", "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите") ||
 		containsAny(text, "получи доступ", "получите доступ")
 }
 

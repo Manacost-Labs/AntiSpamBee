@@ -56,9 +56,6 @@ const rublePayment = largePayment + `\s*(?:₽|р|руб(?:лей|ля|ль)?)`
 const shortPay = `(?:` + rublePayment + `|[1-9][0-9]?\s*[кk])`
 const earningsPay = `(?:` + rublePayment + `|[1-9][0-9]\s*[кk])`
 
-const requirement = `(?:опыт(?: работы)?|стаж|вложения|документы|данные(?: (?:банковской )?карты)?|паспорт|номер телефона|навыки|права|залог|взнос|платеж|инвестиции|деньги|входной взнос|взносы|пароль|логин|депозит|реквизиты)`
-const requirementModifier = `(?:(?:даже|никакой|никакие|ваши|ваш|личные|персональные|первоначальные|банковские|предварительные|дополнительные|стартовые|предыдущий) ){0,3}`
-
 var (
 	invisibleSeparators = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\ufeff", "")
 	shortPayPattern     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + shortPay + `(?:$|[^\pL\pN])`)
@@ -66,11 +63,11 @@ var (
 	// A bare "8к" can be a rating. Require a payment term directly before
 	// abbreviated team rates or an explicit ruble denomination.
 	teamRate     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + rublePayment + `|(?:оплата|плачу|платим|заплачу|зарплата|ставка|выплата)[ :—-]+(?:от )?[1-9][0-9]?\s*[кk]) (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
-	negatedPitch = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|нужен|нужны|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
-	// Only exclude an explicitly optional requirement. A negation of
-	// the job itself must survive even in a post mentioning both.
-	// Consume runs together so neighbouring clauses can share a separator.
-	optionalRequirement = regexp.MustCompile(`(?:^| )(?:(?:(?:не нужен|не нужны) ` + requirementModifier + requirement + `|` + requirement + ` (?:не нужен|не нужны))(?: |$))+`)
+	negatedPitch = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
+	negatedNeed  = regexp.MustCompile(`(?:^| )не (?:нужен|нужны|нужна)(?:$| )`)
+	// Scope "не нужны" to the subject of the offer. An optional
+	// requirement in another clause does not negate recruitment.
+	offerSubject = regexp.MustCompile(`(?:^| )(?:курьер|человек|сотрудник|работник|водител|менеджер|специалист|люд|ребят|команд|подработ|работа|работенк|заработ|предложени|ваканс|реклам|услуг|подписк|аккаунт|впн|vpn)[а-я]*(?: |$)`)
 	// Reports can put the source before or after the quoted text, with
 	// intervening words. Match receipt and reported speech as whole words
 	// so an invitation such as "напишите мне в ЛС" still counts as a pitch.
@@ -83,8 +80,52 @@ var (
 	teamPitch = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
 )
 
-func negatesOffer(text string) bool {
-	return negatedPitch.MatchString(text) && negatedPitch.MatchString(optionalRequirement.ReplaceAllString(text, " "))
+func negatesOffer(raw, text string) bool {
+	if negatedPitch.MatchString(text) {
+		return true
+	}
+	if !negatedNeed.MatchString(text) {
+		return false
+	}
+	// Outside an identifiable offer keep the conservative discussion guard.
+	if !offerSubject.MatchString(text) && !vpnSpelling.MatchString(text) {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return strings.ContainsRune(".,;:!?…\r\n", r)
+	}) {
+		clause := normalize(part)
+		if !negatedNeed.MatchString(clause) {
+			continue
+		}
+		// The preceding noun matters if the requirement comes after
+		// the pitch without punctuation ("нужны курьеры опыт не нужен").
+		words := strings.Fields(clause)
+		for i, word := range words {
+			if word != "не" || i+1 == len(words) || !negatedNeed.MatchString("не "+words[i+1]) {
+				continue
+			}
+			if len(words) == 2 {
+				return true
+			}
+			if i > 0 {
+				left := words[i-1]
+				// "Вам не нужен автомобиль" supplies a different subject.
+				// A bare "мне не нужен" can refer back to the offer.
+				implicit := containsOfferToken(left, "нам", "мне", "никому", "ему", "ей", "вам") &&
+					(i+2 == len(words) || offerSubject.MatchString(clause) || vpnSpelling.MatchString(clause))
+				if implicit || offerSubject.MatchString(left) || vpnSpelling.MatchString(left) || left == "уже" || left == "больше" {
+					return true
+				}
+			}
+			// A modifier may intervene ("не нужен один человек").
+			right := strings.Join(words[i+2:min(i+6, len(words))], " ")
+			if offerSubject.MatchString(right) || vpnSpelling.MatchString(right) || containsOfferToken(right, "мне", "нам", "никому") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func shortSolicitation(value string, hasLink bool) bool {
@@ -95,7 +136,7 @@ func shortSolicitation(value string, hasLink bool) bool {
 	// Do not enforce a quoted pitch as if the person reporting it wrote it.
 	if strings.ContainsAny(value, "«“„‘\"") || strings.HasPrefix(strings.TrimSpace(value), ">") ||
 		compactOfferDiscussion(text) || IsPromotionWarning(value) ||
-		negatesOffer(text) || reportedPitch.MatchString(text) ||
+		negatesOffer(value, text) || reportedPitch.MatchString(text) ||
 		containsOfferToken(text, "скам", "развод", "спам", "обман", "скамер", "скамеры", "реклама") ||
 		containsAny(text, "кому еще такое", "что делать", "что думаете", "такое сообщение", "такие сообщения",
 			"мошеннич", "мошенник", "разводят", "призовой фонд") {

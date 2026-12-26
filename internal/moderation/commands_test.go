@@ -725,6 +725,22 @@ func TestReportMustNotRemoveAPartialProductMatch(t *testing.T) {
 	}
 }
 
+func TestSingleWordCopyDoesNotCombineWithReportedLoss(t *testing.T) {
+	for _, tail := range []string{
+		"@admin, Подработка, он выманил 5000 рублей в ЛС",
+		"@admin Подработка, он выманил 5000 рублей в ЛС",
+		"Снова эта подработка, он выманил 5000 рублей в ЛС",
+		"Тут уже всех замучила подработка. Опять выманили 5000 рублей в ЛС",
+		"Он выманил 5000 рублей в ЛС. Вот его сообщение: Подработка",
+		"Опять кинули на 5000 рублей в ЛС, вот эта подработка!",
+	} {
+		remaining, _ := authoredText("/report "+tail, "Подработка!", nil)
+		if remaining != "" {
+			t.Errorf("complaint passed to moderation: %q", remaining)
+		}
+	}
+}
+
 func TestReportShortSourceWithModeratorRequest(t *testing.T) {
 	for _, tc := range []struct{ source, comment string }{
 		{"Подключи vpn.example.com", ", забаньте пожалуйста!"},
@@ -737,6 +753,16 @@ func TestReportShortSourceWithModeratorRequest(t *testing.T) {
 		{"Продам аккаунт", ", разберитесь пожалуйста @moderator_123"},
 		{"Продам аккаунт", ", @admin, в лс он тоже это присылал"},
 		{"Продам аккаунт", ", @admin он мне тоже пишет в лс"},
+		{"Подработка", ", @admin он выманил 5000 рублей в ЛС"},
+		{"Подработка!", ", @admin он выманил 5000 рублей в ЛС"},
+		{"Подработка", "🤦 @admin он выманил 5000 рублей в ЛС"},
+		{"Продам аккаунт.", ", @admin забаньте его пожалуйста!"},
+		{"Продам аккаунт!!!", ", @admin забаньте его пожалуйста!"},
+		{"Продам аккаунт…", ", @admin забаньте его пожалуйста!"},
+		{"Продам аккаунт:", ", @admin забаньте его пожалуйста!"},
+		{"Продам аккаунт;", ", @admin забаньте его пожалуйста!"},
+		{"Продам аккаунт —", ", @admin забаньте его пожалуйста!"},
+		{"Подключи vpn.example.com!", ", @admin забаньте его пожалуйста!"},
 		{"Продам аккаунт", ", @admin напиши ему предупреждение"},
 		{"Продам аккаунт", ", @admin напишите в чат, почему его до сих пор не забанили!"},
 		{"Продам аккаунт", ", @admin забаньте его, он уже выманил 5000 рублей"},
@@ -774,11 +800,12 @@ func TestReportShortSourceWithModeratorRequest(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, cmd+" "+tc.source+tc.comment, tc.source))
+				copied := strings.TrimRight(tc.source, " .!…:;—")
+				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, cmd+" "+copied+tc.comment, tc.source))
 				if err = r.Process(context.Background(), event); err != nil {
 					t.Fatal(err)
 				}
-				if (store.reportedUser == 19) != (cmd != "/report@AnotherBot") || len(st.outcome.Actions) > 0 || strings.Contains(messageContent(event.Payload).Text, tc.source) {
+				if (store.reportedUser == 19) != (cmd != "/report@AnotherBot") || len(st.outcome.Actions) > 0 || strings.Contains(messageContent(event.Payload).Text, copied) {
 					t.Errorf("group=%d %s %s%s reported=%d action=%s", chat, cmd, tc.source, tc.comment, store.reportedUser, st.outcome.Decision.AuthorizedAction)
 				}
 			}
@@ -796,6 +823,21 @@ func TestIndependentPromotionAfterShortCopy(t *testing.T) {
 		{"Бесплатный VPN", "Это реклама: " + ad},
 		{"Бесплатный VPN", "Это спам: " + ad},
 		{"VPN", "Спам: " + ad},
+		{"VPN", "VPN, баньте его!\n" + ad},
+		{"VPN", "Подключись к бесплатному VPN https://example.com"},
+		{"VPN", "Бесплатный VPN, подключись https://example.com"},
+		{"VPN", "Бесплатный VPN на месяц, подключайтесь https://example.com"},
+		{"VPN", "Бесплатный VPN, подключись сегодня @vpn_test"},
+		{"VPN", "Подключись к бесплатному VPN @vpn_test"},
+		{"VPN", "Подключись к бесплатному VPN @myservice"},
+		{"VPN", "Бесплатный VPN, подключись сегодня @myservice"},
+		{"VPN", "Бесплатный VPN, подключись https://example.com прямо сейчас"},
+		{"Подключи VPN", "Подключи VPN https://example.com"},
+		{"Бесплатный VPN", "Бесплатный VPN на месяц, подключитесь https://example.com"},
+		{"Бесплатный VPN", "Бесплатный VPN, подключайся https://example.com прямо сейчас"},
+		{"Подработка", "Подработка 5000 рублей в ЛС"},
+		{"Подработка", "Подработка, @admin он выманил 5000 рублей в ЛС!\n" + ad},
+		{"Привет", "Привет, посмотрите!\n" + ad},
 		{"Продам аккаунт", "Реклама: Продам аккаунт, пишите @trade_bot"},
 		{"Продам аккаунт", "Продам аккаунт, @trade_bot пишите мне"},
 		{"Продам аккаунт", "Продам аккаунт, 5000 рублей в ЛС"},

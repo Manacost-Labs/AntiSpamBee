@@ -16,11 +16,15 @@ type messageEntity = telegramapi.MessageEntity
 
 func unitsLen(s string) int { return len(utf16.Encode([]rune(s))) }
 
+// A pasted sentence often loses its final punctuation when a comment
+// follows. Normalize the reference only, keeping Telegram offsets intact.
+func reportSource(value string) string {
+	return strings.TrimRight(strings.Join(strings.Fields(value), " "), " .!?…,;:—–。！？")
+}
+
 func sameReportText(text, original string) bool {
-	normalized := func(value string) string {
-		return strings.TrimRight(strings.Join(strings.Fields(value), " "), " .!?…")
-	}
-	return original != "" && strings.EqualFold(normalized(text), normalized(original))
+	source := reportSource(original)
+	return source != "" && strings.EqualFold(reportSource(text), source)
 }
 
 const complaintWords = `(?:(?:это|опять|снова|тут|здесь|вот|явно)\s+)*(?:спам|скам|реклама|мошенничество|мошенники|spam|scam)`
@@ -40,13 +44,13 @@ type reportEvidence struct {
 // nor the beginning of a longer offer is a complete copied message.
 func maskReportCopy(u telegramapi.TextMask, original string) reportEvidence {
 	text := u.Visible()
-	original = strings.TrimSpace(original)
+	original = reportSource(original)
 	if sameReportText(text, original) {
 		clear(u)
 		return reportEvidence{copied: true}
 	}
 	words := strings.Fields(original)
-	if len(words) < 2 {
+	if len(words) == 0 {
 		return reportEvidence{}
 	}
 	for i, word := range words {
@@ -71,7 +75,8 @@ func maskReportCopy(u telegramapi.TextMask, original string) reportEvidence {
 		if unicode.IsLetter(next) || unicode.IsDigit(next) {
 			continue
 		}
-		if !fullSource && reportLabel.MatchString(before) && continuesOffer(after) {
+		if !fullSource && (extendsInvitation(before, original, after) ||
+			((len(words) == 1 || reportLabel.MatchString(before)) && continuesOffer(after))) {
 			// A new destination on a direct invitation is independent.
 			// A mention alone could address either the seller or a moderator.
 			evidence.sharedPrefix = len(extractURLs(after)) == 0
@@ -79,6 +84,10 @@ func maskReportCopy(u telegramapi.TextMask, original string) reportEvidence {
 		}
 		u.Remove(unitsLen(before), unitsLen(text[match[0]:match[1]]))
 		evidence.copied = true
+		// A second use of a short product name may belong to a new ad.
+		if !fullSource {
+			break
+		}
 	}
 	return evidence
 }
@@ -92,6 +101,30 @@ const (
 	salesContact    = `(?:в лс|в личку|в директ|в личные сообщения|мне|` + salesHandle + `)`
 	salesInvitation = `(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|забирай(?:те)?|получи(?:те)?|обращай(?:ся|тесь)|свяжи(?:сь|тесь))`
 )
+
+var (
+	invitationVerb   = regexp.MustCompile(`(?i)(?:^|[^\pL])` + salesInvitation + `(?:$|[^\pL])`)
+	invitationHandle = regexp.MustCompile(`(?i)(?:^|\s)` + salesHandle + `(?:$|[^\pL\pN_])`)
+	sentenceEnd      = regexp.MustCompile(`[\r\n]|[.!?…](?:\s|$)`)
+)
+
+// A short product name may occur inside a fresh invitation. Look for an
+// authored activation verb plus a destination within the same sentence.
+// If the verb itself was copied, require a new URL directly after it.
+func extendsInvitation(before, source, after string) bool {
+	before = before[strings.LastIndexAny(before, "!?…\r\n.")+1:]
+	if end := sentenceEnd.FindStringIndex(after); end != nil {
+		after = after[:end[0]]
+	}
+	after = strings.TrimLeft(after, " ,:;–—-\t")
+	if invitationVerb.MatchString(source) {
+		if url := messageURLPattern.FindStringIndex(after); url != nil && url[0] == 0 {
+			return true
+		}
+	}
+	return (invitationVerb.MatchString(before) || invitationVerb.MatchString(after)) &&
+		(messageURLPattern.MatchString(after) || invitationHandle.MatchString(after))
+}
 
 var salesSuffix = regexp.MustCompile(`(?i)^(?:` +
 	salesPrice + `|(?:` + salesPrice + `[ ,:]+)?(?:` +
