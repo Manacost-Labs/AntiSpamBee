@@ -95,16 +95,11 @@ func (r *CommandRouter) Process(ctx context.Context, event events.TelegramUpdate
 		if err := r.recordCommand(ctx, event, nil); err != nil {
 			return err
 		}
-		if err := r.telegram.SendMessage(ctx, command.ChatID, "Жалоба зарегистрирована и передана модераторам."); err != nil {
-			return err
+		ack := "Жалоба сохранена. Уведомить модератора не удалось."
+		if r.notifyReport(ctx, event.TenantID, command) {
+			ack = "Жалоба сохранена и передана модератору."
 		}
-		if r.moderatorChatID != 0 {
-			return r.telegram.SendMessage(ctx, r.moderatorChatID, fmt.Sprintf(
-				"Новая жалоба: chat=%d, message=%d, user=%d, reporter=%d",
-				command.ChatID, command.ReplyMessageID, command.ReplyUserID, command.SenderID,
-			))
-		}
-		return nil
+		return r.telegram.SendMessage(ctx, command.ChatID, ack)
 	case "status":
 		if command.ChatType == "private" {
 			return r.handlePersonalStatus(ctx, event, command)
@@ -138,6 +133,31 @@ func (r *CommandRouter) Process(ctx context.Context, event events.TelegramUpdate
 	default:
 		return r.fallback.Process(ctx, event)
 	}
+}
+
+// A report is an alert, never authorization to delete or ban. Keep the
+// reporter's identity in the database, out of the Telegram notification.
+func (r *CommandRouter) notifyReport(ctx context.Context, tenantID string, command parsedCommand) bool {
+	recipient := r.moderatorChatID
+	if recipient == 0 {
+		if command.ChatID >= 0 {
+			return false
+		}
+		policy, err := r.store.GetCommunityPolicy(ctx, tenantID, command.ChatID, command.SenderID)
+		if err != nil || policy.ModeratorChatID <= 0 {
+			return false
+		}
+		recipient = policy.ModeratorChatID
+		status, err := r.telegram.GetChatMemberStatus(ctx, command.ChatID, recipient)
+		if err != nil || (status != "administrator" && status != "creator") {
+			return false
+		}
+	}
+	text := fmt.Sprintf("Новая жалоба на сообщение №%d в чате %d.", command.ReplyMessageID, command.ChatID)
+	if group, ok := strings.CutPrefix(strconv.FormatInt(command.ChatID, 10), "-100"); command.ChatType == "supergroup" && ok && group != "" {
+		text = fmt.Sprintf("Новая жалоба на сообщение https://t.me/c/%s/%d", group, command.ReplyMessageID)
+	}
+	return r.telegram.SendMessage(ctx, recipient, text) == nil
 }
 
 func (r *CommandRouter) handleLink(ctx context.Context, event events.TelegramUpdate, command parsedCommand) error {

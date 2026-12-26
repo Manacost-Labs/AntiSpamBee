@@ -1,6 +1,9 @@
 package detection
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 const (
 	ReasonRecruitmentSpam        = "RECRUITMENT_SPAM"
@@ -43,4 +46,64 @@ func isEducationDocumentOffer(numberText, text string, hasLink bool) bool {
 	}
 	return containsAny(text, "помогаем получить", "поможем получить", "оформим", "оформляем") &&
 		(containsAny(text, "без обучения", "без учебы") || expeditedEducation.MatchString(numberText))
+}
+
+// Short pitches are sufficient to delete the current message. They never
+// independently justify an account ban or a decision about a profile.
+const ReasonShortSolicitation = "SHORT_SOLICITATION"
+
+const shortPay = `(?:` + largePayment + `\s*(?:₽|р|руб(?:лей|ля|ль)?)|[1-9][0-9]?\s*[кk])`
+
+var (
+	invisibleSeparators = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\ufeff", "")
+	shortPayPattern     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + shortPay + `(?:$|[^\pL\pN])`)
+	earningsPitch       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:делаю|зарабатываю|поднимаю|получаю) (?:от )?` + shortPay + ` (?:за|в) (?:пол ?дня|день|сутки|час|вечер)(?:$|[^\pL])`)
+	teamPitch           = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
+)
+
+func shortSolicitation(value string, hasLink bool) bool {
+	if len([]rune(value)) > 360 {
+		return false
+	}
+	text := normalize(value)
+	if compactOfferDiscussion(text) || IsPromotionWarning(value) || containsAny(text,
+		"мошеннич", "мошенник", "разводят", "опять спам", "снова спам", "не ведитесь", "не верьте", "не ищем", "не ищу", "не нужен", "не предлагаю", "призовой фонд") {
+		return false
+	}
+	if hasLink && containsAny(text, "скидка", "промокод", "распродажа") && containsToken(text, "закажите") {
+		return true
+	}
+	contact := containsAny(text, "в лс", "в личку", "в личные", "в директ") || compactOfferContactPattern.MatchString(value)
+	if contact && containsAny(text, "ищет менеджера", "ищем менеджера", "ищу менеджера", "нужен менеджер") &&
+		containsAny(text, "для ведения канала", "для ведение канала", "вести канал", "для ведения группы") {
+		return true
+	}
+	// Keep the original digits: normalize() folds 0 and 3 into Cyrillic letters.
+	raw := strings.Join(strings.Fields(invisibleSeparators.Replace(value)), " ")
+	if !shortPayPattern.MatchString(raw) {
+		return false
+	}
+	// In game discussions "15к" may refer to a score or in-game resources.
+	if containsAny(text, "в игре", "на рейд", "фармить", "урона", "рейтинга", "игрового золота") {
+		return false
+	}
+	if teamPitch.MatchString(raw) && contact && containsAny(text, "в день", "за смену", "за день", "за час") {
+		return true
+	}
+	if earningsPitch.MatchString(raw) && containsAny(text, "могу научить", "научу", "расскажу как", "пиши в лс") {
+		return true
+	}
+	if containsAny(text, "работа на районе", "работа на дому", "работа из дома") && containsAny(text, "без вложений") &&
+		containsAny(text, "за день", "в день", "за смену") {
+		return true
+	}
+	if containsAny(text, "разгрузить вагон", "разгрузить фуру", "разгрузить машину", "на разгрузку") &&
+		containsAny(text, "есть желающие", "нужны люди", "нужны ребята", "кто свободен") &&
+		containsAny(text, "каждому по", "плачу", "на руки", "за смену") {
+		return true
+	}
+	delivery := containsAny(text, "на доставку", "на перевозку", "на развоз", "развоз по району", "горящий развоз", "срочный развоз")
+	recruiting := containsAny(text, "осталось одно место", "есть место", "кто свободен", "нужен один человек", "нужен человек", "нужны люди", "горящий развоз", "срочный развоз")
+	payout := containsAny(text, "отдам", "на руки", "плачу", "без задержек", "за пару часов", "за смену", "за рейс", "оплата")
+	return delivery && recruiting && payout
 }

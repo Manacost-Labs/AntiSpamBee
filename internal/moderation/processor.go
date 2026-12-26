@@ -120,7 +120,7 @@ func WithContentAnalyzer(analyzer contentAdAnalyzer, downloader imageDownloader,
 		}
 		processor.content = analyzer
 		processor.images = downloader
-		processor.contentChatID = chatID
+		processor.contentChatIDs = append(processor.contentChatIDs, chatID)
 		return nil
 	}
 }
@@ -158,25 +158,25 @@ func WithPolicyStore(store policyStore) ProcessorOption {
 
 // Processor enriches events, evaluates profile risk, and records an outcome.
 type Processor struct {
-	store              terminalRecorder
-	profiles           telegramClient
-	detector           profileDetector
-	messages           *detection.MessageAdDetector
-	channels           *detection.AdvertisingChannelDetector
-	imageText          imageTextExtractor
-	semantic           semanticAdAnalyzer
-	content            contentAdAnalyzer
-	images             imageDownloader
-	contentChatID      int64
-	advertisingBanChat int64
-	banVerifier        contentAdAnalyzer
-	operationsChatID   int64
-	campaignKey        []byte
-	campaigns          campaignStore
-	decisions          *DecisionEngine
-	behaviorStore      behaviorStore
-	behavior           *detection.BehaviorDetector
-	policyStore        policyStore
+	store               terminalRecorder
+	profiles            telegramClient
+	detector            profileDetector
+	messages            *detection.MessageAdDetector
+	channels            *detection.AdvertisingChannelDetector
+	imageText           imageTextExtractor
+	semantic            semanticAdAnalyzer
+	content             contentAdAnalyzer
+	images              imageDownloader
+	contentChatIDs      []int64
+	advertisingBanChats []int64
+	banVerifier         contentAdAnalyzer
+	operationsChatIDs   []int64
+	campaignKey         []byte
+	campaigns           campaignStore
+	decisions           *DecisionEngine
+	behaviorStore       behaviorStore
+	behavior            *detection.BehaviorDetector
+	policyStore         policyStore
 }
 
 // NewProcessor constructs the moderation processor with automatic moderation.
@@ -220,7 +220,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	message := messageContent(event.Payload)
 	messageSignal := p.messages.Analyze(message)
 	target := moderationTargetFrom(event.Payload)
-	useContent := p.content != nil && (p.contentChatID == 0 || p.contentChatID == target.ChatID)
+	useContent := p.content != nil && (slices.Contains(p.contentChatIDs, 0) || slices.Contains(p.contentChatIDs, target.ChatID))
 	attachment := imageAttachment(event.Payload)
 	fileID := attachment.BestImageFileID(0)
 	var ocrFailureSignal *detection.Signal
@@ -327,7 +327,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	autobanDisabled := false
 	moderatorChatID := int64(0)
 	policy := CommunityPolicy{ChatID: target.ChatID, ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true}
-	operations := p.operationsChatID != 0 && target.ChatID == p.operationsChatID && knownMessageAuthor
+	operations := knownMessageAuthor && slices.Contains(p.operationsChatIDs, target.ChatID)
 	var indicators []CampaignIndicator
 	if operations && !detection.IsPromotionWarning(message.Text+" "+message.Caption+" "+message.OCRText) {
 		indicators = campaignIndicators(p.campaignKey, message, attachment.StableImageID())

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -71,14 +72,22 @@ func run(ctx context.Context, config config) error {
 				}
 				slog.Info("using Codex App Server for content classification", "model", config.AppServerContentModel, "fallback_model", config.OpenRouterContentModel)
 			}
-			semanticOptions = append(semanticOptions, moderation.WithContentAnalyzer(content, profiles, config.OpenRouterContentChatID))
-			if config.AdvertisingAutobanChatID != 0 {
+			groups := config.OpenRouterContentChatIDs
+			if len(groups) == 0 {
+				groups = []int64{0} // Legacy unrestricted classifier.
+			}
+			for _, id := range groups {
+				semanticOptions = append(semanticOptions, moderation.WithContentAnalyzer(content, profiles, id))
+			}
+			if len(config.AdvertisingAutobanChatIDs) > 0 {
 				clientConfig.Model = config.OpenRouterBanModel
 				verifier, err := openrouter.NewClient(clientConfig)
 				if err != nil {
 					return err
 				}
-				semanticOptions = append(semanticOptions, moderation.WithAdvertisingAutoban(config.AdvertisingAutobanChatID, verifier))
+				for _, id := range config.AdvertisingAutobanChatIDs {
+					semanticOptions = append(semanticOptions, moderation.WithAdvertisingAutoban(id, verifier))
+				}
 			}
 		}
 	}
@@ -163,8 +172,8 @@ func consume(
 		moderation.WithPolicyStore(store),
 	}
 	options = append(options, semanticOptions...)
-	if config.ModerationOperationsChatID != 0 {
-		options = append(options, moderation.WithModerationOperations(config.ModerationOperationsChatID, []byte(config.TelegramBotToken), store))
+	for _, id := range config.ModerationOperationsChatIDs {
+		options = append(options, moderation.WithModerationOperations(id, []byte(config.TelegramBotToken), store))
 	}
 	if imageOCR != nil {
 		options = append(options, moderation.WithImageTextExtractor(imageOCR))
@@ -210,15 +219,19 @@ func consume(
 		return fmt.Errorf("start moderation consumer: %w", err)
 	}
 
-	if config.ModerationOperationsChatID != 0 {
+	if len(config.ModerationOperationsChatIDs) > 0 {
 		monitorCtx, cancelMonitor := context.WithCancel(ctx)
-		monitorDone := make(chan struct{})
-		go func() {
-			defer close(monitorDone)
-			monitorOperations(monitorCtx, config.ModerationOperationsChatID, consumer, store, profiles, metrics)
-		}()
-		defer func() { cancelMonitor(); <-monitorDone }()
+		var monitors sync.WaitGroup
+		for _, chatID := range config.ModerationOperationsChatIDs {
+			monitors.Add(1)
+			go func() {
+				defer monitors.Done()
+				monitorOperations(monitorCtx, chatID, consumer, store, profiles, metrics)
+			}()
+		}
+		defer func() { cancelMonitor(); monitors.Wait() }()
 	}
+	slog.Info("moderation group scopes configured", "content_groups", len(config.OpenRouterContentChatIDs), "autoban_groups", len(config.AdvertisingAutobanChatIDs), "operations_groups", len(config.ModerationOperationsChatIDs))
 	server := moderationHealthServer(config.HTTPAddress, pool, queueConnected, metrics)
 	serverErrors := make(chan error, 1)
 	go func() { serverErrors <- server.ListenAndServe() }()

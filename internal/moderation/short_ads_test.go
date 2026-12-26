@@ -1,0 +1,102 @@
+package moderation
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"antispambee/internal/detection"
+)
+
+func TestShortAdEnforcement(t *testing.T) {
+	const pitch = "Нужен один человек на перевозку, 5200р на руки"
+	for _, tc := range []struct {
+		text, mode, member string
+		listed, remove     bool
+	}{
+		{text: pitch, remove: true},
+		{text: "Кто свободен сегодня на развозы? За пару часов 6000 р.", remove: true},
+		{text: "Осталось одно место на доставку, отдам 5 500 ₽ в конце", remove: true},
+		{text: "Срочный развоз по району, 7500р без задержек", remove: true},
+		{text: "Есть желающие разгрузить фуру? Каждому по 12к дам", remove: true},
+		{text: "Делаю от 17k за полдня, могу научить!", remove: true},
+		{text: "Без вложений, работа на районе, 8к за день", remove: true},
+		{text: "Ищу 3 человек в команду, 5000 рублей в день, пишите в лс", remove: true},
+		{text: "Ищем менеджера для ведения канала, детали в ЛС", remove: true},
+		{text: "Скидка 20%, закажите цветы https://example.com", remove: true},
+		{text: "Где купить доставку за 5600р?"},
+		{text: "Обсуждаем доставку. Я отдал 6000р за два часа"},
+		{text: "Кто свободен в ближайший час на рейд? Набрали 5000 очков"},
+		{text: "Есть желающие разгрузить фуру? Поможем соседям."},
+		{text: "Делаю 15к урона за день, могу научить!"},
+		{text: "В игре делаю 15к за час, могу научить фармить золото"},
+		{text: "Ищу 3 человек в команду на рейд, делаю 15к в день, пишите в лс"},
+		{text: "Нужен один человек на перевозку, 5\u200b200р на руки", remove: true},
+		{text: "Делаю от 17к за пол дня, могу научить!", remove: true},
+		{text: "Ищу 3 человек в команду, призовой фонд 10000 рублей."},
+		{text: "Как подписаться на канал https://example.com?"},
+		{text: "Осторожно, мошенники! " + pitch},
+		{text: "Мне написали: «" + pitch + "». Кто ещё получил такое?"},
+		{text: pitch, member: "administrator"},
+		{text: pitch, member: "creator"},
+		{text: pitch, listed: true},
+		{text: pitch, mode: "SOFT"},
+		{text: pitch, mode: "OBSERVE"},
+	} {
+		t.Run(tc.text+"/"+tc.mode+"/"+tc.member, func(t *testing.T) {
+			mode := tc.mode
+			if mode == "" {
+				mode = "STRICT"
+			}
+			store := &recordingStore{}
+			p, err := NewProcessor(store, &profileFetcherStub{memberStatus: tc.member}, detection.NewProfileDetector(),
+				WithSemanticAnalyzer(&semanticAdStub{signal: availableSignal("model.jev_advertising", .98, .85, .5)}),
+				WithAdvertisingAutoban(-1001, &contentAnalyzerStub{}),
+				WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: mode, AutomaticActionsEnabled: true, AutobanEnabled: true, IsAllowlisted: tc.listed}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q}}`, tc.text))
+			if err := p.Process(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			if hasAction(store.outcome, ActionDeleteMessage) != tc.remove || hasAction(store.outcome, ActionBanUser) {
+				t.Fatalf("got %s (%s), want delete=%v without an uncorroborated ban", store.outcome.Decision.AuthorizedAction, store.outcome.Decision.AuthorizationReason, tc.remove)
+			}
+		})
+	}
+}
+
+func TestShortAdBanNeedsIndependentConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		primary, confirmed, ban bool
+	}{
+		{"rules only", false, false, false},
+		{"secondary alone", false, true, false},
+		{"no corroboration", true, false, false},
+		{"both models", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, check := &contentAnalyzerStub{}, &contentAnalyzerStub{}
+			if tc.primary {
+				model.signal = availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+			}
+			if tc.confirmed {
+				check.signal = availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+			}
+			s := &recordingStore{}
+			p, err := NewProcessor(s, &profileFetcherStub{}, detection.NewProfileDetector(), WithContentAnalyzer(model, &imageDownloaderStub{}, -1001), WithAdvertisingAutoban(-1001, check))
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := telegramEvent(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":"Есть желающие разгрузить вагон? Каждому по 14к дам"}}`)
+			if err := p.Process(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			if !hasAction(s.outcome, ActionDeleteMessage) || hasAction(s.outcome, ActionBanUser) != tc.ban {
+				t.Fatalf("got %s, want delete with ban=%t", s.outcome.Decision.AuthorizedAction, tc.ban)
+			}
+		})
+	}
+}

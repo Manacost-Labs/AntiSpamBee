@@ -134,3 +134,28 @@ func TestLoadConfigKeepsOpenRouterDisabledWithoutAPIKey(t *testing.T) {
 		t.Fatal("OpenRouter should be disabled without OPENROUTER_API_KEY")
 	}
 }
+
+func TestGroupLists(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, ban, ops string
+		valid                   bool
+	}{
+		{"two groups", "-1001, -1002", "-1002,-1001", "-1001,-1002", true},
+		{"one group", "-1001", "-1001", "-1001", true},
+		{"legacy all groups", "", "-1002", "-1002", true},
+		{"ban outside scope", "-1001", "-1001,-1002", "-1001", false},
+		{"positive", "-1001,1002", "", "", false},
+		{"zero wildcard", "-1001,0", "", "", false},
+		{"empty member", "-1001,", "", "", false},
+		{"invalid operations scope", "-1001", "", "-1001,abc", false},
+		{"duplicate group", "-1001", "", "-1001,-1001", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{"TELEGRAM_BOT_TOKEN": "dummy", "DATABASE_URL": "postgres://localhost/test", "OPENROUTER_API_KEY": "mock", "OPENROUTER_CONTENT_MODEL": "primary", "OPENROUTER_CONTENT_CHAT_ID": tc.content, "AUTOBAN_ADVERTISING_CHAT_ID": tc.ban, "MODERATION_OPERATIONS_CHAT_ID": tc.ops}
+			_, err := loadConfig(func(k string) string { return values[k] })
+			if (err == nil) != tc.valid {
+				t.Fatalf("expected valid=%v, got %v", tc.valid, err)
+			}
+		})
+	}
+}
