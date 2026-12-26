@@ -320,8 +320,17 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	if useSemantic && !confirmedEducationChannel {
 		addSemanticSignal()
 	}
-	preliminary := p.decisions.Decide(DecisionInput{Target: actionTarget, Signals: signals, HasMessageContent: hasMessageContent})
-	if profileFetchErr != nil && preliminary.RiskScore < 0.90 && isRetryableProfileError(profileFetchErr) {
+	preliminaryInput := DecisionInput{Target: actionTarget, Signals: signals, HasMessageContent: hasMessageContent}
+	preliminary := p.decisions.Decide(preliminaryInput)
+	// A provisional pitch warrants review but should not consume a retry that
+	// could recover the missing profile or message evidence. Keep independent
+	// signals in the retry decision, including strong Jev fallback evidence.
+	retryRisk := preliminary.RiskScore
+	if isShortPitch(messageSignal) {
+		preliminaryInput.Signals = slices.DeleteFunc(slices.Clone(signals), isShortPitch)
+		retryRisk = p.decisions.Decide(preliminaryInput).RiskScore
+	}
+	if profileFetchErr != nil && retryRisk < 0.90 && isRetryableProfileError(profileFetchErr) {
 		return fmt.Errorf("fetch Telegram profile for moderation: %w", profileFetchErr)
 	}
 	isProtected := target.isAdminOrigin()
@@ -380,7 +389,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		decisionInput.IsProtected = status == "creator" || status == "administrator"
 	}
 	decision := p.decisions.Decide(decisionInput)
-	if useContent && !textFallbackClear && actionTarget.Kind == TargetMessage && decision.AuthorizedAction == ActionAllow {
+	if useContent && !textFallbackClear && actionTarget.Kind == TargetMessage && retryRisk < .90 {
 		for _, signal := range signals {
 			if signal.Detector != detection.SemanticMessageDetector || signal.Status != detection.StatusError {
 				continue
@@ -389,9 +398,11 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 				slices.Contains(signal.ReasonCodes, detection.ReasonOpenRouterTemporarilyUnavailable) {
 				return ErrContentUnavailable
 			}
-			decision.RecommendedAction = ActionReview
-			decision.AuthorizedAction = ActionReview
-			decision.AuthorizationReason = detection.ReasonOpenRouterFailed
+			if decision.AuthorizedAction == ActionAllow {
+				decision.RecommendedAction = ActionReview
+				decision.AuthorizedAction = ActionReview
+				decision.AuthorizationReason = detection.ReasonOpenRouterFailed
+			}
 			break
 		}
 	}

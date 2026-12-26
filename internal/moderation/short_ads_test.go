@@ -3,14 +3,17 @@ package moderation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"antispambee/internal/detection"
 	"antispambee/internal/openrouter"
+	"antispambee/internal/telegramapi"
 )
 
 func TestShortAdEnforcement(t *testing.T) {
@@ -428,6 +431,65 @@ func TestShortAdDoesNotMaskIndependentChannel(t *testing.T) {
 			if got.Decision.AuthorizedAction != tc.want || hasAction(got, ActionDeleteMessage) != (tc.want != ActionReview) ||
 				hasAction(got, ActionBanUser) != (tc.want == ActionBanUser) || verify.input.Message.Text != "" || (model.input.Message.Text != "") != (tc.mode == "STANDARD") {
 				t.Fatalf("got %s, reason=%s actions=%d, want %s", got.Decision.AuthorizedAction, got.Decision.AuthorizationReason, len(got.Actions), tc.want)
+			}
+		})
+	}
+}
+
+func TestShortAdRetriesTemporaryProfileFailure(t *testing.T) {
+	store := &recordingStore{}
+	outage := &telegramapi.APIError{ErrorCode: 503, Description: "unavailable"}
+	fetcher := &profileFetcherStub{err: outage}
+	p, err := NewProcessor(store, fetcher, detection.NewProfileDetector())
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := telegramEvent(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":"Нужен один человек на перевозку, 5200р на руки"}}`)
+	if err := p.Process(context.Background(), event); !errors.Is(err, outage) || store.event.EventID != "" {
+		t.Fatalf("want profile retry before committing, got err=%v, decision=%s", err, store.outcome.Decision.AuthorizedAction)
+	}
+	fetcher.err = nil
+	fetcher.profile.PersonalChannel = &detection.PersonalChannel{Title: "Высшее и среднее образование 1-2 месяца", RecentPosts: []string{"Помогаем получить официально высшее и среднее образование всего за 1-3 месяца! Подписывайся! https://example.com"}}
+	if err := p.Process(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.outcome; got.Decision.AuthorizationReason != ReasonConfirmedAdvertisingChannel || !hasAction(got, ActionDeleteMessage) {
+		t.Fatalf("expected independent channel enforcement on redelivery, got %+v", got.Decision)
+	}
+}
+
+func TestShortAdRetriesTemporaryContentFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		recover bool
+	}{{"recovered", true}, {"expired", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &recordingStore{}
+			model := &contentAnalyzerStub{signal: detection.Signal{Detector: detection.SemanticMessageDetector, Status: detection.StatusError, ReasonCodes: []string{detection.ReasonOpenRouterTemporarilyUnavailable}}}
+			fallback := &semanticAdStub{signal: detection.Signal{Detector: "model.jev_advertising", Status: detection.StatusError}}
+			p, err := NewProcessor(store, &profileFetcherStub{}, detection.NewProfileDetector(), WithContentAnalyzer(model, &imageDownloaderStub{}, -1001), WithSemanticAnalyzer(fallback))
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := func(when time.Time) string {
+				return fmt.Sprintf(`{"message":{"message_id":7,"date":%d,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":"Нужен один человек на перевозку, 5200р на руки"}}`, when.Unix())
+			}
+			now := time.Now()
+			if err := p.Process(context.Background(), telegramEvent(at(now))); !errors.Is(err, ErrContentUnavailable) || store.event.EventID != "" {
+				t.Fatalf("want retry before terminal decision, got err=%v, decision=%s", err, store.outcome.Decision.AuthorizedAction)
+			}
+			want := ActionReview
+			if tc.recover {
+				model.signal = availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+				want = ActionDeleteMessage
+			} else {
+				now = now.Add(-time.Minute)
+			}
+			if err := p.Process(context.Background(), telegramEvent(at(now))); err != nil {
+				t.Fatal(err)
+			}
+			if got := store.outcome; got.Decision.AuthorizedAction != want || hasAction(got, ActionDeleteMessage) != tc.recover || hasAction(got, ActionBanUser) {
+				t.Fatalf("got %+v, want %s", got.Decision, want)
 			}
 		})
 	}

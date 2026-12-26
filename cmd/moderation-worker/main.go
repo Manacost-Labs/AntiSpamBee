@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -221,15 +220,15 @@ func consume(
 
 	if len(config.ModerationOperationsChatIDs) > 0 {
 		monitorCtx, cancelMonitor := context.WithCancel(ctx)
-		var monitors sync.WaitGroup
-		for _, chatID := range config.ModerationOperationsChatIDs {
-			monitors.Add(1)
-			go func() {
-				defer monitors.Done()
-				monitorOperations(monitorCtx, chatID, consumer, store, profiles, metrics)
-			}()
-		}
-		defer func() { cancelMonitor(); monitors.Wait() }()
+		monitorDone := make(chan struct{})
+		go func() {
+			defer close(monitorDone)
+			monitorOperations(monitorCtx, config.ModerationOperationsChatIDs, consumer, store, profiles, metrics)
+		}()
+		defer func() {
+			cancelMonitor()
+			<-monitorDone
+		}()
 	}
 	slog.Info("moderation group scopes configured", "content_groups", len(config.OpenRouterContentChatIDs), "autoban_groups", len(config.AdvertisingAutobanChatIDs), "operations_groups", len(config.ModerationOperationsChatIDs))
 	server := moderationHealthServer(config.HTTPAddress, pool, queueConnected, metrics)
