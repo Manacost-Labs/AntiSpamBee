@@ -452,6 +452,11 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 				MatchedRules: kinds, CreatedAt: time.Now().UTC()})
 		}
 	}
+	// For unlinked channels Telegram supplies no actionable user ID.
+	// Let the bound group administrator inspect the post without buttons.
+	channelNotice := actionTarget.Kind == TargetMessage && target.SenderChatID != 0 &&
+		(target.ChatType == "group" || target.ChatType == "supergroup") &&
+		!isProtected && slices.Contains(p.operationsChatIDs, target.ChatID)
 	state := terminalStateFor(decision.AuthorizedAction)
 	actions := []ActionRequest{}
 	if isAutomaticAction(decision.AuthorizedAction) {
@@ -477,7 +482,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		Decision:    decision,
 		Actions:     actions,
 		Evidence:    evidence,
-		QueueReview: operations && decision.NeedsModeratorReview(),
+		QueueReview: (operations || channelNotice) && decision.NeedsModeratorReview(),
 	}); err != nil {
 		return fmt.Errorf("record terminal moderation state: %w", err)
 	}

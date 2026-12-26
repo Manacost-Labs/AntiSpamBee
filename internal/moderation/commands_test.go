@@ -479,3 +479,29 @@ func TestReportRedeliveryDoesNotRepeatModeratorNotification(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupCommandsDoNotSwallowPromotionalText(t *testing.T) {
+	for _, tc := range []struct {
+		text     string
+		fallback bool
+	}{
+		{"/help", false}, {"/help@AntiSpamBeeBot", false}, {"/start setup", false}, {"/status@AnotherBot", true},
+		{"/help Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс", true},
+		{"/start@AntiSpamBeeBot\\nБесплатный VPN по ссылке https://example.com", true},
+		{"/status @free_vpn", true}, {"/protection strict пишите в лс", true}, {"/report", false}, {"/report Продам аккаунт за 5000 рублей в ЛС", true},
+	} {
+		f := &fallbackStub{}
+		store := &commandStoreStub{}
+		r, err := NewCommandRouter(store, &commandTelegramStub{status: "member"}, f, 0, "AntiSpamBeeBot")
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := `{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":"` + tc.text + `","reply_to_message":{"message_id":6,"from":{"id":19},"text":"Пишу про карту"}}}`
+		if err := r.Process(context.Background(), telegramEvent(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if (f.calls == 1) != tc.fallback || (tc.fallback && store.reportedUser > 0) {
+			t.Errorf("%s reached moderation %d times", tc.text, f.calls)
+		}
+	}
+}

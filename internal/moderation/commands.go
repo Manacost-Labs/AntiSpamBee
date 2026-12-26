@@ -38,6 +38,7 @@ type eventProcessor interface {
 // CommandRouter handles the minimal Telegram-native moderator UI and delegates
 // ordinary updates to the detector processor.
 type CommandRouter struct {
+	botUsername     string
 	store           commandStore
 	telegram        commandTelegram
 	fallback        eventProcessor
@@ -61,7 +62,8 @@ func NewCommandRouter(
 		return nil, err
 	}
 	return &CommandRouter{
-		store: store, telegram: telegram, fallback: fallback,
+		botUsername: botUsername,
+		store:       store, telegram: telegram, fallback: fallback,
 		moderatorChatID: moderatorChatID, addToGroupURL: addToGroupURL, now: time.Now,
 	}, nil
 }
@@ -74,7 +76,7 @@ func (r *CommandRouter) Process(ctx context.Context, event events.TelegramUpdate
 		return r.recordCommand(ctx, event, nil, CommandCommit{Mutation: CommandMutation{ChatID: chatID, ModeratorUserID: adminID}})
 	}
 	command, ok := parseCommand(event.Payload)
-	if !ok {
+	if !ok || (command.Addressee != "" && !strings.EqualFold(command.Addressee, r.botUsername)) {
 		return r.fallback.Process(ctx, event)
 	}
 	switch command.Name {
@@ -264,6 +266,7 @@ func botAddedToCommunity(payload json.RawMessage) (int64, int64, bool) {
 }
 
 type parsedCommand struct {
+	Addressee      string
 	Name           string
 	Argument       string
 	ChatID         int64
@@ -314,9 +317,36 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
 		return parsedCommand{}, false
 	}
-	name := strings.TrimPrefix(strings.SplitN(fields[0], "@", 2)[0], "/")
+	name, addressee, tagged := strings.Cut(strings.ToLower(fields[0][1:]), "@")
+	if tagged && addressee == "" {
+		return parsedCommand{}, false
+	}
+	// Group commands accept only the documented arguments. A command prefix
+	// must not let a public ad skip moderation or execute an admin action.
+	if update.Message.Chat.Type != "private" && len(fields) > 1 {
+		if len(fields) != 2 {
+			return parsedCommand{}, false
+		}
+		arg := strings.ToUpper(fields[1])
+		switch name {
+		case "start":
+			if arg != "SETUP" {
+				return parsedCommand{}, false
+			}
+		case "unban":
+			if id, err := strconv.ParseInt(arg, 10, 64); err != nil || id <= 0 {
+				return parsedCommand{}, false
+			}
+		case "protection":
+			if arg != "OBSERVE" && arg != "SOFT" && arg != "STANDARD" && arg != "STRICT" {
+				return parsedCommand{}, false
+			}
+		default:
+			return parsedCommand{}, false
+		}
+	}
 	command := parsedCommand{
-		Name: strings.ToLower(name), ChatID: update.Message.Chat.ID,
+		Name: name, Addressee: addressee, ChatID: update.Message.Chat.ID,
 		ChatType: update.Message.Chat.Type, SentAsChat: sentAsChat, MessageID: update.Message.MessageID,
 	}
 	if update.Message.From != nil {

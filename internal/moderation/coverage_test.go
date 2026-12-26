@@ -169,3 +169,25 @@ func TestPublicNameOfferIsReviewedWithoutSendingOrdinaryNames(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupSenderChatGetsNoticeWithoutPunishingPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		sender   string
+		expected bool
+	}{{"-1001", false}, {"-1002", true}} {
+		store := &recordingStore{}
+		fetch := &profileFetcherStub{}
+		p, err := NewProcessor(store, fetch, detection.NewProfileDetector(), WithModerationOperations(-1001, []byte("test"), campaignStoreStub{}), WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ModeratorChatID: 501, ProtectionLevel: "STRICT", AutomaticActionsEnabled: true}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := `{"message":{"message_id":7,"from":{"id":123},"sender_chat":{"id":` + tc.sender + `,"type":"channel"},"chat":{"type":"supergroup","id":-1001},"text":"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс"}}`
+		if err := p.Process(context.Background(), telegramEvent(payload)); err != nil {
+			t.Fatal(err)
+		}
+		out := store.outcome
+		if len(out.Actions) > 0 || out.QueueReview != tc.expected || fetch.calls != 0 {
+			t.Errorf("sender %s queue=%t actions=%d profile calls=%d", tc.sender, out.QueueReview, len(out.Actions), fetch.calls)
+		}
+	}
+}

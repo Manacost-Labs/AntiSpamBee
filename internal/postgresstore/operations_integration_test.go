@@ -203,3 +203,39 @@ func TestCampaignRequiresRecentConfirmedAdvertisementFromAnotherAuthor(t *testin
 		t.Fatalf("expired campaign matched: %v/%v", kinds, err)
 	}
 }
+
+func TestSenderChatAlertChecksRecipientAndCannotQueueManualDelete(t *testing.T) {
+	store, pool := commandTestStore(t)
+	ctx := context.Background()
+	const group, moderator = int64(-100609983), int64(70008)
+	event := commandTestEvent(t, 901096)
+	if _, err := pool.Exec(ctx, `DELETE FROM moderation_events WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := setCommunityModerator(ctx, pool, event.TenantID, group, moderator); err != nil {
+		t.Fatal(err)
+	}
+	out := moderation.Outcome{State: moderation.ProcessedReview, QueueReview: true,
+		Decision: moderation.Decision{RecommendedAction: moderation.ActionReview, AuthorizedAction: moderation.ActionReview, AuthorizationReason: moderation.ReasonUnverifiedSender},
+		Evidence: &moderation.Evidence{Target: moderation.ActionTarget{ChatID: group, Kind: moderation.TargetMessage, MessageID: 55}, Policy: moderation.CommunityPolicy{ModeratorChatID: moderator}}}
+	out.Signals = []detection.Signal{detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: "Бесплатный VPN подключайся https://example.com"})}
+	if err := store.RecordTerminal(ctx, event, out); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM moderation_command_reply_outbox WHERE event_id=$1 AND payload->>'review_event_id'=$1::text`, event.EventID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected one notice, count=%d, err=%v", count, err)
+	}
+	if _, ok, err := store.PendingReviewForModerator(ctx, event.TenantID, event.EventID, moderator+1); err != nil || ok {
+		t.Fatal("notice exposed to another moderator")
+	}
+	if review, ok, err := store.PendingReviewForModerator(ctx, event.TenantID, event.EventID, moderator); err != nil || !ok || review.Target.UserID != 0 {
+		t.Fatalf("notice=%+v ok=%t err=%v", review, ok, err)
+	}
+	if ok, err := store.ResolveReview(ctx, event.TenantID, event.EventID, moderator, true); err != nil || ok {
+		t.Fatalf("unexpected deletion ok=%t err=%v", ok, err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM moderation_command_reply_outbox WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+}
