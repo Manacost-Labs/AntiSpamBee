@@ -189,3 +189,61 @@ func TestShortAdExplicitModelDisagreement(t *testing.T) {
 		}
 	}
 }
+
+func TestShortAdReportedSpeech(t *testing.T) {
+	const pitch = "Нужен один человек на перевозку, 5200р на руки"
+	uncertain := availableSignal(detection.SemanticMessageDetector, .90, .50, 0)
+	uncertain.ReasonCodes = []string{detection.ReasonSemanticEvidenceMissing}
+	failed := detection.Signal{Detector: detection.SemanticMessageDetector, Status: detection.StatusError,
+		ReasonCodes: []string{detection.ReasonOpenRouterFailed}}
+	for _, mode := range []string{"STANDARD", "STRICT"} {
+		for _, model := range []detection.Signal{uncertain, failed} {
+			for _, tc := range []struct {
+				text string
+				want ActionType
+			}{
+				{"Пришло в личку: " + pitch + ". Что делать?", ActionReview},
+				{"В личку пришло: " + pitch + ". Что делать?", ActionReview},
+				{"Мне в личку прислали: " + pitch + ". Кто ещё получил?", ActionReview},
+				{"В ЛС написали: " + pitch + ". Кто ещё получил?", ActionReview},
+				{"В ЛС написали: " + pitch, ActionReview},
+				{"В личку мне вчера такое прислали: " + pitch, ActionReview},
+				{"Получила сегодня в личных сообщениях: " + pitch, ActionReview},
+				{pitch + ". Это мне в чат переслали", ActionReview},
+				{"Мне в личке пишут: " + pitch, ActionReview},
+				{"Мне в личку пишет какой-то бот: " + pitch, ActionReview},
+				{"Вот что предложили в ЛС: " + pitch, ActionReview},
+				{"Вчера в чате увидел: " + pitch, ActionReview},
+				{"Сообщение от незнакомца: " + pitch, ActionReview},
+				{"> " + pitch + "\nКто это?", ActionReview},
+				{"‘" + pitch + "’ — это нормально?", ActionReview},
+				{pitch + ". Кому ещё приходило?", ActionReview},
+				{"Мне нужен один человек на перевозку, 5200р на руки, пишите в личку", ActionDeleteMessage},
+				{pitch + ", напишите мне в ЛС", ActionDeleteMessage},
+			} {
+				t.Run(mode+"/"+string(model.Status)+"/"+tc.text, func(t *testing.T) {
+					s := &recordingStore{}
+					p, err := NewProcessor(s, &profileFetcherStub{memberStatus: "member"}, detection.NewProfileDetector(),
+						WithContentAnalyzer(&contentAnalyzerStub{signal: model}, &imageDownloaderStub{}, -1001),
+						WithModerationOperations(-1001, []byte("test"), campaignStoreStub{}),
+						WithAdvertisingAutoban(-1001, &contentAnalyzerStub{}),
+						WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: mode, AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q}}`, tc.text))
+					if err := p.Process(context.Background(), event); err != nil {
+						t.Fatal(err)
+					}
+					got := s.outcome
+					// Provider errors have a separate outage alert instead of per-message cards.
+					wantCard := tc.want == ActionReview && model.Status == detection.StatusAvailable
+					if got.Decision.AuthorizedAction != tc.want || got.QueueReview != wantCard ||
+						hasAction(got, ActionDeleteMessage) != (tc.want == ActionDeleteMessage) || hasAction(got, ActionBanUser) {
+						t.Fatalf("want %s, got %s (card=%v, actions=%d)", tc.want, got.Decision.AuthorizedAction, got.QueueReview, len(got.Actions))
+					}
+				})
+			}
+		}
+	}
+}

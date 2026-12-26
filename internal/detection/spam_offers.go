@@ -62,10 +62,17 @@ var (
 	earningsPitch       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:делаю|зарабатываю|поднимаю|получаю) (?:от )?` + earningsPay + ` (?:за|в) (?:пол ?дня|день|сутки|час|вечер)(?: на кошах)?[^\pL\pN]+(?:могу научить|научу|расскажу как|пиши в лс)[^\pL\pN]*$`)
 	// A bare "8к" can be a rating. Require a payment term directly before
 	// abbreviated team rates or an explicit ruble denomination.
-	teamRate      = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + rublePayment + `|(?:оплата|плачу|платим|заплачу|зарплата|ставка|выплата)[ :—-]+(?:от )?[1-9][0-9]?\s*[кk]) (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
-	negatedPitch  = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|нужен|нужны|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
-	reportedPitch = regexp.MustCompile(`(?:^| )(?:(?:пришло|прислали|написали|скинули|отправили|прилетело)(?: мне)? в (?:личку|лс|чат|личные)|(?:такое|сообщение) (?:пришло|прислали|получил|получала)|мне (?:пришло|скинули|переслали))(?:$| )`)
-	teamPitch     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
+	teamRate     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + rublePayment + `|(?:оплата|плачу|платим|заплачу|зарплата|ставка|выплата)[ :—-]+(?:от )?[1-9][0-9]?\s*[кk]) (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
+	negatedPitch = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|нужен|нужны|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
+	// Reports can put the source before or after the quoted text, with
+	// intervening words. Match receipt and reported speech as whole words
+	// so an invitation such as "напишите мне в ЛС" still counts as a pitch.
+	reportedPitch = regexp.MustCompile(`(?:^| )(?:` +
+		`пришло|приходило|приходит|прилетело|прилетает|поступило|получ(?:ил|ила|или|ал|ала|али)|` +
+		`(?:присла|пересла|скину|отправи|кину|написа|писа|предложи|увиде)л(?:а|и)?|` +
+		`пишет|пишут|присылают|рассылают|скидывают|предлагают|сообщение от` +
+		`)(?:$| )`)
+	teamPitch = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
 )
 
 func shortSolicitation(value string, hasLink bool) bool {
@@ -74,10 +81,11 @@ func shortSolicitation(value string, hasLink bool) bool {
 	}
 	text := normalize(value)
 	// Do not enforce a quoted pitch as if the person reporting it wrote it.
-	if strings.ContainsAny(value, "«“„\"") || compactOfferDiscussion(text) || IsPromotionWarning(value) ||
+	if strings.ContainsAny(value, "«“„‘\"") || strings.HasPrefix(strings.TrimSpace(value), ">") ||
+		compactOfferDiscussion(text) || IsPromotionWarning(value) ||
 		negatedPitch.MatchString(text) || reportedPitch.MatchString(text) ||
 		containsOfferToken(text, "скам", "развод", "спам", "обман", "скамер", "скамеры") ||
-		containsAny(text, "кому еще такое", "в чат кинули", "прилетело сообщение", "опять реклама", "снова реклама",
+		containsAny(text, "кому еще такое", "что делать", "что думаете", "опять реклама", "снова реклама",
 			"мошеннич", "мошенник", "разводят", "призовой фонд") {
 		return false
 	}
