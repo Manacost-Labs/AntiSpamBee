@@ -125,11 +125,8 @@ func IsAdDiscussion(m MessageContent) bool {
 		}
 		// A connectivity question can introduce a direct invitation. Only
 		// use the answer itself, after checking warnings and quoted material.
-		if _, answer, asked := strings.Cut(raw, "?"); asked {
-			a := normalize(answer)
-			if vpnSpelling.MatchString(a) && vpnInvitation(a) && !strings.Contains(answer, "?") && !containsOfferToken(a, "как", "почему", "где", "ли") {
-				return false
-			}
+		if _, answer, asked := strings.Cut(raw, "?"); asked && containsVPNAnswer(answer) {
+			return false
 		}
 		if strings.Contains(raw, "?") && !explicitVPNPitch(text) &&
 			(containsOfferToken(text, "что", "отзывы", "мнения", "посоветуете", "скажете", "думаете") ||
@@ -144,6 +141,27 @@ func IsAdDiscussion(m MessageContent) bool {
 		return containsAny(text, "у кого", "кто платит", "стоит ли", "кто может помочь", "как подключ", "как установ", "как скачать", "подскажите", "посоветуйте", "кто пробовал", "кто пользуется", "кто нибудь", "какой впн", "какой vpn", "не работает", "не подключается", "перестал работать", "кто еще", "работает ли", "еще работает", "у меня перестал", "помогите настроить", "у вас работает")
 	}
 	return false
+}
+
+// Match an affirmative invitation in its own sentence. A later support
+// question must neither invalidate it nor supply the missing action.
+var answerEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
+
+func containsVPNAnswer(answer string) bool {
+	start := 0
+	for _, end := range answerEnd.FindAllStringIndex(answer, -1) {
+		if answer[end[0]] != '?' && vpnAnswerSentence(answer[start:end[0]]) {
+			return true
+		}
+		start = end[1]
+	}
+	return vpnAnswerSentence(answer[start:])
+}
+
+func vpnAnswerSentence(value string) bool {
+	text := normalize(value)
+	return vpnSpelling.MatchString(text) && vpnInvitation(text) &&
+		!containsOfferToken(text, "как", "почему", "где", "ли")
 }
 
 // An explicit invitation can direct users to a handle, DMs or a profile.

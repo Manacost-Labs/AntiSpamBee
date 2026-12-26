@@ -27,41 +27,37 @@ func sameReportText(text, original string) bool {
 	return source != "" && strings.EqualFold(reportSource(text), source)
 }
 
-const complaintWords = `(?:(?:это|опять|снова|тут|здесь|вот|явно)\s+)*(?:спам|скам|реклама|мошенничество|мошенники|spam|scam)`
+const complaintWords = `(?:(?:это|опять|снова|тут|здесь|вот|явно)\s+)*(?:спам|скам|реклама|мошенничество|мошенник(?:и)?|spam|scam)`
 
 var (
 	reportPrefix = regexp.MustCompile(`(?i)^\s*` + complaintWords + `(?:[\s.!?…:—–,-]+|$)`)
 	reportLabel  = regexp.MustCompile(`(?i)^[\s.!?…:—–,-]*(?:` + complaintWords + `)?[\s.!?…:—–,-]*$`)
 )
 
-type reportEvidence struct {
-	copied       bool
-	sharedPrefix bool
-}
-
 // A copy can be surrounded by free-form comments. Match the intact
 // source before applying entity offsets. Neither a fragment of a word
 // nor the beginning of a longer offer is a complete copied message.
-func maskReportCopy(u telegramapi.TextMask, original string) reportEvidence {
+// Return true for a product prefix shared with an ambiguous new offer.
+func maskReportCopy(u telegramapi.TextMask, original string) bool {
 	text := u.Visible()
 	original = reportSource(original)
 	if sameReportText(text, original) {
 		clear(u)
-		return reportEvidence{copied: true}
+		return false
 	}
 	words := strings.Fields(original)
 	if len(words) == 0 {
-		return reportEvidence{}
+		return false
 	}
 	for i, word := range words {
 		words[i] = regexp.QuoteMeta(word)
 	}
 	pattern, err := regexp.Compile(`(?i)` + strings.Join(words, `[\s\p{Z}]+`))
 	if err != nil {
-		return reportEvidence{}
+		return false
 	}
 	fullSource := len(words) > 2 || len(extractURLs(original)) > 0
-	var evidence reportEvidence
+	var sharedPrefix bool
 	for _, match := range pattern.FindAllStringIndex(text, -1) {
 		before, after := text[:match[0]], text[match[1]:]
 		prev, _ := utf8.DecodeLastRuneInString(before)
@@ -79,17 +75,16 @@ func maskReportCopy(u telegramapi.TextMask, original string) reportEvidence {
 			((len(words) == 1 || reportLabel.MatchString(before)) && continuesOffer(after))) {
 			// A new destination on a direct invitation is independent.
 			// A mention alone could address either the seller or a moderator.
-			evidence.sharedPrefix = len(extractURLs(after)) == 0
+			sharedPrefix = len(extractURLs(after)) == 0
 			continue
 		}
 		u.Remove(unitsLen(before), unitsLen(text[match[0]:match[1]]))
-		evidence.copied = true
 		// A second use of a short product name may belong to a new ad.
 		if !fullSource {
 			break
 		}
 	}
-	return evidence
+	return sharedPrefix
 }
 
 // Distinguish a copied message from a product prefix in an invitation.
@@ -99,7 +94,7 @@ const (
 	salesPrice      = `(?:(?:за |по цене )?(?:[₽$€] *\d+|\d+(?: \d{3})? *(?:[₽$€]|руб(?:лей|ля|ль)?|р|[кk])))`
 	salesHandle     = `@[a-z][a-z0-9_]{3,31}`
 	salesContact    = `(?:в лс|в личку|в директ|в личные сообщения|мне|` + salesHandle + `)`
-	salesInvitation = `(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|забирай(?:те)?|получи(?:те)?|обращай(?:ся|тесь)|свяжи(?:сь|тесь))`
+	salesInvitation = `(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|подписывай(?:ся|тесь)|присоединяй(?:ся|тесь)|забирай(?:те)?|получи(?:те)?|обращай(?:ся|тесь)|свяжи(?:сь|тесь))`
 )
 
 var (
@@ -140,15 +135,15 @@ func continuesOffer(after string) bool {
 	return salesSuffix.MatchString(strings.TrimRight(after, " .!?…"))
 }
 
-func maskReportEvidence(u telegramapi.TextMask, original string) reportEvidence {
-	evidence := maskReportCopy(u, original)
+func maskReportEvidence(u telegramapi.TextMask, original string) bool {
+	sharedPrefix := maskReportCopy(u, original)
 	text := u.Visible()
 	if label := reportPrefix.FindString(text); label != "" {
 		u.Remove(0, unitsLen(label))
 		text = u.Visible()
 		if sameReportText(text, strings.TrimSpace(original)) {
 			clear(u)
-			return reportEvidence{copied: true}
+			return false
 		}
 	}
 	// The complaint label need not come first. Preserve unquoted text both
@@ -157,11 +152,11 @@ func maskReportEvidence(u telegramapi.TextMask, original string) reportEvidence 
 	for {
 		i := strings.IndexAny(text, "«“„‘\"'")
 		if i < 0 {
-			return evidence
+			return sharedPrefix
 		}
 		_, rest, ok := detection.SplitLeadingQuote(text[i:])
 		if !ok {
-			return evidence
+			return sharedPrefix
 		}
 		offset += unitsLen(text[:i])
 		length := unitsLen(text[i : len(text)-len(rest)])
@@ -195,27 +190,62 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 	}
 
 	u := telegramapi.NewTextMask(text)
-	var evidence reportEvidence
+	var sharedPrefix bool
 	if report {
 		u.Remove(0, commandEnd)
-		evidence = maskReportEvidence(u, original)
+		sharedPrefix = maskReportEvidence(u, original)
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
-	if report && len(links) == 0 && (reportLabel.MatchString(remaining) || (evidence.copied && reportComment(remaining))) {
-		return "", nil, false
+	if report {
+		// A report may give a reason without quoting any of the original.
+		// Screen the author's remaining evidence even after a valid copy.
+		remaining = withoutReportedPayments(remaining)
+		if len(links) == 0 && !sharedPrefix && (reportLabel.MatchString(remaining) || reportComment(remaining)) {
+			return "", nil, false
+		}
 	}
 	// Preserve the review-only treatment of a standalone quotation. Mixed
 	// messages supply only the author's own text and links to the models.
 	if !report && remaining == "" && strings.TrimSpace(text) != "" {
 		return text, []messageEntity{{Type: "blockquote"}}, false
 	}
-	return remaining, links, evidence.sharedPrefix
+	return remaining, links, sharedPrefix
+}
+
+// A loss is not a wage or asking price. Exclude only the amount next to
+// a past-tense loss verb. Leave independent solicitations, their prices,
+// contact handles and Telegram entities in the moderation input.
+const lossVerb = `(?:выманил|украл|забрал|обманул|кинул|развел|развёл|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перевел|перевёл|заплатил|отправил)(?:а|и|о)?`
+const lossValue = `[₽$€]?[\p{Z}\t]*[0-9]+(?:[ .\x{a0}][0-9]{3})*(?:[\p{Z}\t]*(?:рублей|рубля|рубль|руб|тысяч[аи]?|тыс|[ркk₽$€]))?`
+
+// Allow an intervening object ("у моего друга") in either word order.
+// Do not cross punctuation, another amount or the start of a new offer.
+const lossGap = `(?:[\p{Z}\t]+\pL+){0,6}[\p{Z}\t]+`
+
+var (
+	reportedAmount  = regexp.MustCompile(`(?i)` + lossValue)
+	lossBeforeValue = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + lossVerb + lossGap + lossValue + `(?:$|[^\pL\pN])`)
+	lossAfterValue  = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + lossValue + lossGap + lossVerb + `(?:[^\pL\pN]|$)`)
+	newOffer        = regexp.MustCompile(`(?i)(?:^|\s)(?:предлагаю|плачу|продам|куплю|заработай|оплата|заработок|подработка|работ[аеё]нка|ищем|нужны|пишите)(?:\s|$)`)
+)
+
+func withoutReportedPayments(text string) string {
+	for _, pattern := range []*regexp.Regexp{lossBeforeValue, lossAfterValue} {
+		text = pattern.ReplaceAllStringFunc(text, func(match string) string {
+			if newOffer.MatchString(match) || invitationVerb.MatchString(match) {
+				return match
+			}
+			return reportedAmount.ReplaceAllString(match, " ")
+		})
+	}
+	return text
 }
 
 // Assess a separate offer on its own merits. After removing the source,
 // a reported loss or a moderator mention is not a transaction by itself.
 func reportComment(text string) bool {
-	if len(extractURLs(text)) != 0 || continuesOffer(text) {
+	if messageURLPattern.MatchString(text) || continuesOffer(text) ||
+		(invitationVerb.MatchString(text) && invitationHandle.MatchString(text)) {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})

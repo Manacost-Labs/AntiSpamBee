@@ -491,6 +491,10 @@ func TestGroupCommandsDoNotSwallowPromotionalText(t *testing.T) {
 		{"/help Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс", true},
 		{"/start@AntiSpamBeeBot\\nБесплатный VPN по ссылке https://example.com", true},
 		{"/status @free_vpn", true}, {"/protection strict пишите в лс", true}, {"/report", false}, {"/report Продам аккаунт за 5000 рублей в ЛС", true},
+		{"/report Подключайся прямо сейчас @test_access", true},
+		{"/report Подпишись на @another_channel", true},
+		{"/report Присоединяйся к нам @another_channel", true},
+		{"/report https://example.com", true},
 	} {
 		f := &fallbackStub{}
 		store := &commandStoreStub{}
@@ -635,12 +639,33 @@ func TestReportRetainsOnlyUnquotedLinks(t *testing.T) {
 }
 
 func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
+	const job = "Быстрая работенка 5000 рублей"
+	const loss = "это не подработка, @admin он выманил 5000 рублей в ЛС."
 	const ad = "Бесплатный VPN, подключайся https://example.com"
 	const quote = `[{"type":"blockquote","offset":0,"length":6},{"type":"text_link","offset":0,"length":6,"url":"https://quoted.example"}]`
 	for _, tc := range []struct {
 		name, text, entities     string
 		caption, report, enforce bool
 	}{
+		{"standalone", "/report Это мошенник", "[]", false, true, false},
+		{"standalone admin", "/report @admin забаньте его пожалуйста!", "[]", false, true, false},
+		{"standalone reason", "/report Ругается и оскорбляет других участников", "[]", false, true, false},
+		{"standalone own", "/report@AntiSpamBeeBot Админы, проверьте, пожалуйста", "[]", false, true, false},
+		{"loss quoted", "/report «" + job + "» — " + loss, "[]", false, true, false},
+		{"loss pasted", "/report " + job + " — " + loss, "[]", false, true, false},
+		{"loss only", "/report " + loss, "[]", false, true, false},
+		{"loss foreign", "/report@AnotherBot " + job + " — " + loss, "[]", false, false, false},
+		{"loss theft", "/report @admin он украл 5 000 рублей в личке. Никакая это не подработка!", "[]", false, true, false},
+		{"loss fraud", "/report Обманули на 5000 рублей в ЛС, очередная подработка", "[]", false, true, false},
+		{"loss family", "/report Это не подработка, у моей сестры он выманил почти 5000 рублей в ЛС", "[]", false, true, false},
+		{"loss friend", "/report Это не подработка, @admin он выманил у моего друга 5000 рублей в ЛС", "[]", false, true, false},
+		{"loss payment", "/report Это не подработка, потребовал предоплату 5000 рублей в ЛС", "[]", false, true, false},
+		{"loss reversed", "/report @admin, в ЛС была подработка. 5 000 ₽ у моего друга выманили", "[]", false, true, false},
+		{"loss personal", "/report В ЛС была подработка. Я потерял 5000 рублей, забаньте пожалуйста", "[]", false, true, false},
+		{"loss extra offer", "/report «" + job + "» — " + loss + " " + ad, "[]", false, false, true},
+		{"reason then offer", "/report Это мошенник! " + ad, "[]", false, false, true},
+		{"warning then offer", "/report Это мошенники! " + ad, "[]", false, false, true},
+		{"request then offer", "/report @admin забаньте его пожалуйста! " + ad, "[]", false, false, true},
 		{"label", "/report Это реклама: «" + ad + "»", "[]", false, true, false},
 		{"ban request", "/report Это реклама: " + ad + ". Забаньте его!", "[]", false, true, false},
 		{"parentheses", "/report " + ad + " (спам)", "[]", false, true, false},
@@ -676,6 +701,12 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 					}
 					if tc.name == "copy with markup" {
 						original = ">Привет\n" + ad
+					}
+					if strings.HasPrefix(tc.name, "loss ") {
+						original = job
+					}
+					if strings.HasPrefix(tc.name, "standalone") {
+						original = "Продам аккаунт."
 					}
 					key, entities := "text", "entities"
 					if tc.caption {
@@ -722,6 +753,20 @@ func TestReportMustNotRemoveAPartialProductMatch(t *testing.T) {
 	got, _ := authoredText("/report "+ad, "Бесплатный VPN", nil)
 	if got != ad {
 		t.Fatalf("truncated invitation: %q", got)
+	}
+}
+
+func TestReportedLossIsExcludedWithoutChangingOtherPrices(t *testing.T) {
+	for _, raw := range []string{
+		"Подработка. В ЛС у меня выманили 5000 рублей. Подработка от 6500 рублей в день, пишите в лс",
+		"За такую подработку у друга выманили 5000 рублей в ЛС! Подработка от 6500 рублей в день, пишите в лс",
+		"Подработка от 6500 рублей в день! У меня выманили 5000 рублей в ЛС",
+		"Подработка от 6500 рублей в день! 5000 рублей я потерял в ЛС",
+	} {
+		got, _ := authoredText("/report "+raw, "Привет", nil)
+		if strings.Contains(got, "5000") || !strings.Contains(got, "6500") {
+			t.Errorf("wrong payment evidence: %q", got)
+		}
 	}
 }
 
@@ -838,6 +883,9 @@ func TestIndependentPromotionAfterShortCopy(t *testing.T) {
 		{"Подработка", "Подработка 5000 рублей в ЛС"},
 		{"Подработка", "Подработка, @admin он выманил 5000 рублей в ЛС!\n" + ad},
 		{"Привет", "Привет, посмотрите!\n" + ad},
+		{"Привет", "Превратили чат в помойку. Продам аккаунт за 5000 рублей в ЛС"},
+		{"Привет", "Он выманил у меня 5000 рублей в ЛС! Подработка от 6500 рублей в день, пишите в лс"},
+		{"Привет", "Это не подработка, @admin он выманил 5000 рублей в ЛС. Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС."},
 		{"Продам аккаунт", "Реклама: Продам аккаунт, пишите @trade_bot"},
 		{"Продам аккаунт", "Продам аккаунт, @trade_bot пишите мне"},
 		{"Продам аккаунт", "Продам аккаунт, 5000 рублей в ЛС"},

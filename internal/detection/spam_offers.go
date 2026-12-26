@@ -67,7 +67,9 @@ var (
 	negatedNeed  = regexp.MustCompile(`(?:^| )не (?:нужен|нужны|нужна)(?:$| )`)
 	// Scope "не нужны" to the subject of the offer. An optional
 	// requirement in another clause does not negate recruitment.
-	offerSubject = regexp.MustCompile(`(?:^| )(?:курьер|человек|сотрудник|работник|водител|менеджер|специалист|люд|ребят|команд|подработ|работа|работенк|заработ|предложени|ваканс|реклам|услуг|подписк|аккаунт|впн|vpn)[а-я]*(?: |$)`)
+	// Only nominative job and product nouns can be the subject of
+	// "не нужны". In "опыт работы курьером" the subject is "опыт".
+	offerSubject = regexp.MustCompile(`(?:^| )(?:(?:курьер|сотрудник|работник|менеджер|специалист)ы?|человек|водитель|водители|люди|ребята|команда|подработка|работа|работенка|заработок|предложени[ея]|ваканси[ия]|реклама|услуг[аи]|впн|vpn)(?: |$)`)
 	// Reports can put the source before or after the quoted text, with
 	// intervening words. Match receipt and reported speech as whole words
 	// so an invitation such as "напишите мне в ЛС" still counts as a pitch.
@@ -88,7 +90,8 @@ func negatesOffer(raw, text string) bool {
 		return false
 	}
 	// Outside an identifiable offer keep the conservative discussion guard.
-	if !offerSubject.MatchString(text) && !vpnSpelling.MatchString(text) {
+	if !offerSubject.MatchString(text) && !vpnSpelling.MatchString(text) &&
+		!containsOfferToken(text, "ищу", "ищем", "набираю", "набираем", "требуются", "требуется", "набор") {
 		return true
 	}
 	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
@@ -105,22 +108,22 @@ func negatesOffer(raw, text string) bool {
 			if word != "не" || i+1 == len(words) || !negatedNeed.MatchString("не "+words[i+1]) {
 				continue
 			}
-			if len(words) == 2 {
-				return true
+			// Skip pronouns and adverbs between subject and predicate.
+			// "Курьеры больше не нужны" negates the job, while
+			// "опыт курьера больше не нужен" only waives experience.
+			left := i - 1
+			for left >= 0 && containsOfferToken(words[left], "нам", "мне", "никому", "ему", "ей", "вам", "уже", "больше", "теперь", "тоже", "совсем", "более", "вообще") {
+				left--
 			}
-			if i > 0 {
-				left := words[i-1]
-				// "Вам не нужен автомобиль" supplies a different subject.
-				// A bare "мне не нужен" can refer back to the offer.
-				implicit := containsOfferToken(left, "нам", "мне", "никому", "ему", "ей", "вам") &&
-					(i+2 == len(words) || offerSubject.MatchString(clause) || vpnSpelling.MatchString(clause))
-				if implicit || offerSubject.MatchString(left) || vpnSpelling.MatchString(left) || left == "уже" || left == "больше" {
-					return true
-				}
+			if left < 0 && i+2 == len(words) {
+				return true // an omitted subject can refer back to the offer
+			}
+			if left >= 0 && (offerSubject.MatchString(words[left]) || vpnSpelling.MatchString(words[left])) {
+				return true
 			}
 			// A modifier may intervene ("не нужен один человек").
 			right := strings.Join(words[i+2:min(i+6, len(words))], " ")
-			if offerSubject.MatchString(right) || vpnSpelling.MatchString(right) || containsOfferToken(right, "мне", "нам", "никому") {
+			if offerSubject.MatchString(right) || vpnSpelling.MatchString(right) {
 				return true
 			}
 		}
