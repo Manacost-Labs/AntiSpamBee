@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"antispambee/internal/detection"
 )
 
 func TestBoundedOutputRejectsExcessBeforeBuffering(t *testing.T) {
@@ -42,6 +44,9 @@ func TestWorkerMediaDecoders(t *testing.T) {
 			got, err := e.ExtractMedia(context.Background(), tc.kind, "synthetic")
 			if err != nil || !strings.Contains(got, tc.want) {
 				t.Fatalf("fixture %q recognized as %q, err=%v", tc.file, got, err)
+			}
+			if !detection.NewMessageAdDetector().MediaOffer(got) {
+				t.Errorf("recognized ad did not reach review: %q", got)
 			}
 			t.Logf("synthetic %s: %s", tc.kind, got)
 		})

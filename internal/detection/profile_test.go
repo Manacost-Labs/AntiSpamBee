@@ -308,3 +308,10 @@ func TestProfileReviewShowsTheOfferEvenWithoutModelSupport(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelUsernameIsNotAnAdvertiserLink(t *testing.T) {
+	s := NewProfileDetector().Analyze(Profile{Bio: "Ищу бесплатный VPN для путешествий", PersonalChannel: &PersonalChannel{Username: "travel"}})
+	if s.Score != nil && *s.Score >= .90 {
+		t.Error("unrelated channel completed a deal")
+	}
+}

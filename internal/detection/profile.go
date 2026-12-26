@@ -206,9 +206,6 @@ func (d *ProfileDetector) Analyze(profile Profile) Signal {
 		rules = append(rules, adultRule)
 	}
 	profileHasLink := containsLikelyLink(rawText)
-	if profile.PersonalChannel != nil && profile.PersonalChannel.Username != "" {
-		profileHasLink = true
-	}
 	commercialScore, commercialReasons, commercialRules := detectCommercialPromotion(
 		combinedText,
 		profileHasLink,

@@ -272,3 +272,14 @@ func TestProfileWarningsCannotSupplyVerifiedPromotion(t *testing.T) {
 		t.Error("verified question as a channel offer")
 	}
 }
+
+func TestChannelImageMustNotOverrideWarningCaption(t *testing.T) {
+	verdict := contentVerdict{Verdict: "advertising", Source: "channel_image_1", Evidence: "Быстрая работа 5000 рублей"}
+	images := []contentImage{{source: "channel_image_1"}}
+	for _, warning := range []string{"В ЛС написали: «Быстрая работа 5000 рублей». Скам?", "> Гарантированная прибыль без риска, пишите в лс"} {
+		sources := map[string]string{"channel_post_1": warning}
+		if validContentEvidence(detection.SemanticProfileDetector, verdict, sources, images) {
+			t.Error("warning image accepted as proof")
+		}
+	}
+}

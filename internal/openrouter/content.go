@@ -179,7 +179,8 @@ func validContentEvidence(detector string, verdict contentVerdict, sources map[s
 		}
 	} else {
 		if strings.HasPrefix(verdict.Source, "channel_image_") {
-			return hasImageSource(images, verdict.Source)
+			caption := sources["channel_post_"+strings.TrimPrefix(verdict.Source, "channel_image_")]
+			return hasImageSource(images, verdict.Source) && !detection.IsAdDiscussion(detection.MessageContent{Text: caption})
 		}
 		if verdict.Source != "bio" && verdict.Source != "channel_description" && !strings.HasPrefix(verdict.Source, "channel_post_") {
 			return false
