@@ -31,6 +31,7 @@ func TestWorkerMediaDecoders(t *testing.T) {
 		{"job.webp", "sticker", "5000"},
 		{"job.pdf", "pdf", "5000"},
 		{"speech.ogg", "audio", "тысяч"},
+		{"offer.ogg", "audio", "тысяч"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(dir, tc.file))

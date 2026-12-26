@@ -423,6 +423,7 @@ func (d *MessageAdDetector) MediaOffer(value string) bool {
 	text := normalize(value)
 	return (containsAny(text, "работенк", "работа", "подработк", "ваканси", "заработ") &&
 		containsAny(text, "тысяч", "рублей", "оплата", "в день", "за смену") &&
-		containsAny(text, "пишите", "пиши", "в личку", "легкая", "быстрая", "в профиле", "подробности", "без вложений")) ||
+		(containsAny(text, "пишите", "пиши", "в личку", "легкая", "быстрая", "в профиле", "подробности", "без вложений") ||
+			containsAny(text, "тысяч рублей", "тысячи рублей") && containsAny(text, "на день", "за день", "в день", "за смену", "за час"))) ||
 		(vpnSpelling.MatchString(text) && containsAny(text, "подключ", "скача", "установ", "бесплатн", "пробн") && containsAny(text, "ссылк", "в профиле", "рублей", "пишите", "в описании"))
 }

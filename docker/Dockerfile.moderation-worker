@@ -39,7 +39,7 @@ RUN apt-get update \
 
 COPY --from=speech /opt/vosk /opt/vosk
 COPY docker/transcribe.py /opt/vosk/transcribe.py
-RUN head -c 32000 /dev/zero | env -i OPENBLAS_NUM_THREADS=1 prlimit --as=805306368 --cpu=6 -- /usr/bin/python3 -I -B /opt/vosk/transcribe.py
+RUN head -c 32000 /dev/zero | env -i MALLOC_ARENA_MAX=2 OMP_NUM_THREADS=1 OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 timeout 12 prlimit --stack=1048576 --nofile=64 --as=2147483648 --cpu=6 -- /usr/bin/python3 -I -B /opt/vosk/transcribe.py
 COPY --from=build /out/service /service
 USER 65532:65532
 ENTRYPOINT ["/service"]

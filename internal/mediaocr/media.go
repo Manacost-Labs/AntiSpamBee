@@ -13,9 +13,16 @@ import (
 // Run a single decoder without the bot environment. Input is a stream,
 // never a URL supplied by Telegram. Bound resources before decoding starts.
 func decode(ctx context.Context, input []byte, limit int, binary string, args ...string) ([]byte, error) {
-	argv := []string{"--as=805306368", "--cpu=6", "--nofile=64", "--fsize=4194304", "--core=0", "--", binary}
+	argv := []string{"--as=805306368"}
+	// libvosk reserves over 1 GiB of virtual address space at startup
+	// (~230 MiB resident). Only the recognizer gets the larger limit,
+	// after conversion to a bounded, fixed-format PCM buffer.
+	if binary == "python3" {
+		argv = []string{"--as=2147483648", "--stack=1048576"}
+	}
+	argv = append(argv, "--cpu=6", "--nofile=64", "--fsize=4194304", "--core=0", "--", binary)
 	cmd := exec.CommandContext(ctx, "prlimit", append(argv, args...)...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "OMP_THREAD_LIMIT=1", "OPENBLAS_NUM_THREADS=1"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "MALLOC_ARENA_MAX=2", "OMP_NUM_THREADS=1", "OMP_THREAD_LIMIT=1", "OPENBLAS_NUM_THREADS=1"}
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = bytes.NewReader(input)
 	out := limitedOutput{limit: limit}
