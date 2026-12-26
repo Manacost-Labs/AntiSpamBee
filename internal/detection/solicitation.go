@@ -120,7 +120,11 @@ func IsAdDiscussion(m MessageContent) bool {
 	raw := strings.Join([]string{m.Text, m.Caption, m.OCRText}, " ")
 	// A referral query is not a question about a quoted product.
 	if strings.Contains(raw, "?") {
-		raw = linkQuery.ReplaceAllString(raw, " ")
+		raw = linkQuery.ReplaceAllStringFunc(raw, func(link string) string {
+			// Keep the address and the sentence boundary after a referral query.
+			base, _, _ := strings.Cut(link, "?")
+			return base + link[len(strings.TrimRight(link, ".!…")):]
+		})
 	}
 	raw = withoutSalesAssurances(raw)
 	text := normalize(raw)
@@ -157,9 +161,9 @@ func IsAdDiscussion(m MessageContent) bool {
 			!containsAny(text, "в лс", "в лич", "в профиле", "в био") {
 			return true
 		}
-		// A connectivity question can introduce a direct invitation. Only
-		// use the answer itself, after checking warnings and quoted material.
-		if _, answer, asked := strings.Cut(raw, "?"); asked && containsVPNAnswer(answer) {
+		// A pitch may precede or follow a support question. Check all
+		// non-question sentences, after excluding warnings and quotations.
+		if strings.Contains(raw, "?") && hasVPNInvitationSentence(raw) {
 			return false
 		}
 		if strings.Contains(raw, "?") && !explicitVPNPitch(text) &&
@@ -177,22 +181,20 @@ func IsAdDiscussion(m MessageContent) bool {
 	return false
 }
 
-// Match an affirmative invitation in its own sentence. A later support
-// question must neither invalidate it nor supply the missing action.
-var answerEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
+var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 
-func containsVPNAnswer(answer string) bool {
+func hasVPNInvitationSentence(raw string) bool {
 	start := 0
-	for _, end := range answerEnd.FindAllStringIndex(answer, -1) {
-		if answer[end[0]] != '?' && vpnAnswerSentence(answer[start:end[0]]) {
+	for _, end := range invitationEnd.FindAllStringIndex(raw, -1) {
+		if raw[end[0]] != '?' && vpnInvitationSentence(raw[start:end[0]]) {
 			return true
 		}
 		start = end[1]
 	}
-	return vpnAnswerSentence(answer[start:])
+	return vpnInvitationSentence(raw[start:])
 }
 
-func vpnAnswerSentence(value string) bool {
+func vpnInvitationSentence(value string) bool {
 	text := normalize(value)
 	return vpnSpelling.MatchString(text) && vpnInvitation(text) &&
 		!containsOfferToken(text, "как", "почему", "где", "ли")

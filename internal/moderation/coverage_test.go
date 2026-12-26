@@ -293,6 +293,11 @@ func TestStrongOffersRetainIndependentEvidence(t *testing.T) {
 		"Бесплатный VPN, подключайся https://example.com. Отдельный аккаунт не нужен!",
 		"Не работает Telegram? Подключись к бесплатному VPN https://example.com. Есть вопросы? Пиши в ЛС!",
 		"Не работает Telegram? Не работают звонки? Подключись к бесплатному VPN https://example.com. Вопросы? Пиши в ЛС!",
+		"Подключись к бесплатному VPN https://example.com! Как скачать? Пиши в ЛС!",
+		"Подключитесь к бесплатному VPN https://example.com. Как подключить? Пишите нам!",
+		"Подключись к бесплатному VPN https://example.com/?ref=client! Как скачать? Пиши в ЛС!",
+		"Бесплатный VPN, подключайся @vpn_test! Как установить? Пиши в ЛС!",
+		"Подключись к бесплатному VPN https://example.com\nКак скачать? Пиши в ЛС!",
 		"Не работает Telegram? Подключись к бесплатному VPN https://example.com! Как скачать? Пиши в ЛС!",
 		"Не работает Telegram? Подключись к бесплатному VPN через @vpn_test! Нужна помощь? Пиши в лс!",
 		"Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС. Вам не нужен автомобиль!",
@@ -381,6 +386,11 @@ func TestProfileLinkCannotSupplyIndependentChannelProof(t *testing.T) {
 
 func TestScamQuestionsAndVPNDiscussions(t *testing.T) {
 	for _, text := range []string{
+		"«Подключись к бесплатному VPN https://example.com!» Как скачать? Пиши в ЛС!",
+		"Не подключайтесь к бесплатному VPN https://example.com! Как скачать другой?",
+		"Мне прислали: Подключись к бесплатному VPN https://example.com! Как скачать?",
+		"Подключись к бесплатному VPN https://example.com! Это не развод? Как скачать?",
+		"Подключись к бесплатному VPN https://example.com! Кто-нибудь ещё такое получил?",
 		"Это не развод? Подключайся к бесплатному VPN https://example.com",
 		"Не нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС.",
 		"Нам не нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС.",

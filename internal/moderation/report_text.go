@@ -199,7 +199,7 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 	if report && remaining != "" && !sharedPrefix {
 		// Remove evidence and moderator-directed comments with their links
 		// before any price, handle or destination can count toward a sale.
-		if maskReportNarrative(u, links) {
+		if maskReportNarrative(u, original) {
 			remaining, links = u.Remaining(links)
 		}
 		if len(links) == 0 && (reportLabel.MatchString(remaining) ||
@@ -218,7 +218,7 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 // Distinguish the seller's own invitation from a reporter describing
 // a transaction. These are routing cues only, never proof for a ban.
 const (
-	sellerVerbs = `(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|присылайте заявки|нужны курьеры|selling|hiring)`
+	sellerVerbs = `(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|присылайте заявки|нужны курьеры|сделаю|разработаю|создам|настрою|сверстаю|пополняю|пополню|оформлю|selling|hiring)`
 	offerLabels = `(?:продажа|распродажа|набор|подработка от|подработка за|быстрая работ[её]нка)`
 )
 
@@ -236,40 +236,74 @@ var (
 	reportRequest     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|мошенни|оскорб|спам|скам|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
 )
 
-// Work sentence by sentence so a separate pitch cannot borrow a moderator
-// mention, screenshot link or loss amount. A noun describing the infraction
-// ("продажа аккаунтов") alone is not the reporter offering to sell.
-func maskReportNarrative(u telegramapi.TextMask, links []messageEntity) bool {
+// A compact listing can be a solicitation without a verb. Require the
+// product and destination to form a complete listing. A free-standing
+// handle or "в ЛС" anywhere in a description does not establish a sale.
+var (
+	jobListing = regexp.MustCompile(`(?i)^(?:(?:быстрая|легкая|лёгкая|разовая) )?(?:подработка|работа|работ[её]нка) (?:от )?` +
+		salesPrice + `(?: (?:в день|за смену|в сутки|за час|за вечер))?(?:[, ]+` + salesContact + `)?$`)
+	productListing = regexp.MustCompile(`(?i)^(?:продажа|распродажа) [\pL\pN_-]+(?: ` + salesPrice + `)? (?:` +
+		salesHandle + `|(?:https?://|t\.me/)\S+)$`)
+)
+
+// A paraphrase often keeps the topic but changes the wording and amount.
+// If the reply and source concern the same product, require first-person
+// selling or a new call to action, even for an otherwise complete listing.
+var reportSubjects = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(?:^|[^\pL])(?:аккаунт\pL*|акк(?:а|и|ов)?|уч[её]тк\pL*)(?:[^\pL]|$)`),
+	regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подработ\pL*|работ\pL*|курьер\pL*|ваканси\pL*|заработ\pL*)(?:[^\pL]|$)`),
+	regexp.MustCompile(`(?i)(?:^|[^\pL])(?:vpn|впн)(?:[^\pL]|$)`),
+}
+
+func sameReportSubject(text, original string) bool {
+	for _, subject := range reportSubjects {
+		if subject.MatchString(text) && subject.MatchString(original) {
+			return true
+		}
+	}
+	return false
+}
+
+func reportNarrative(text string) bool {
+	return reportRequest.MatchString(text) || lossNarrative.MatchString(text) ||
+		proofLabel.MatchString(text) || negatedInvitation.MatchString(text) ||
+		(addressed.MatchString(text) && saleLabel.MatchString(text))
+}
+
+// Within a complaint the default attribution is to the reported user.
+// Keep each independent solicitation and its supporting sentences. A
+// moderator request separates two passages: a new ad after that request
+// must not turn a description before it into the reporter's own pitch.
+func maskReportNarrative(u telegramapi.TextMask, original string) bool {
 	text := u.Visible()
-	// A request can be in a separate sentence from the stated reason.
-	// Keep a listing if the author solicits contacts in another sentence.
-	describesReason := reportRequest.MatchString(text) && !directContact.MatchString(text)
-	changed := false
-	start, offset := 0, 0
+	if !reportNarrative(text) && !sameReportSubject(text, original) {
+		return false
+	}
+	start, offset, passageStart := 0, 0, 0
+	soliciting := false
+	finish := func() {
+		if !soliciting {
+			u.Remove(passageStart, offset-passageStart)
+		}
+		soliciting = false
+		passageStart = offset
+	}
 	visit := func(end int) {
 		sentence := text[start:end]
 		n := unitsLen(sentence)
-		// A separate listing with its own destination is independent.
-		// A leading handle can instead be the addressee of the report.
-		reason := false
-		if saleLabel.MatchString(sentence) {
-			destination := invitationHandle.MatchString(sentence) || reportContact.MatchString(sentence) ||
-				messageURLPattern.MatchString(sentence) || slices.ContainsFunc(links, func(e messageEntity) bool {
-				return e.Offset >= offset && e.Offset < offset+n
-			})
-			reason = addressed.MatchString(sentence) || (describesReason && !destination)
-		}
-		proof := proofLabel.MatchString(sentence)
-		if reason || lossNarrative.MatchString(sentence) || proof ||
-			reportRequest.MatchString(sentence) || negatedInvitation.MatchString(sentence) {
-			affirmative := negatedInvitation.ReplaceAllString(sentence, " ")
-			// "Пишите мне за скринами" offers to share evidence. An
-			// explicit redirect to another handle still needs screening.
-			outreach := sellerContact.MatchString(affirmative) || (!proof && directContact.MatchString(affirmative))
-			if !sellerVoice.MatchString(affirmative) && !outreach {
-				u.Remove(offset, n)
-				changed = true
-			}
+		narrative := reportNarrative(sentence)
+		affirmative := negatedInvitation.ReplaceAllString(sentence, " ")
+		outreach := sellerVoice.MatchString(affirmative) || sellerContact.MatchString(affirmative) ||
+			(!proofLabel.MatchString(sentence) && directContact.MatchString(affirmative))
+		if narrative && !outreach {
+			finish()
+			u.Remove(offset, n)
+			passageStart = offset + n
+		} else {
+			listing := reportSource(sentence)
+			standalone := (jobListing.MatchString(listing) || productListing.MatchString(listing)) &&
+				!sameReportSubject(listing, original)
+			soliciting = soliciting || outreach || standalone
 		}
 		start, offset = end, offset+n
 	}
@@ -277,7 +311,8 @@ func maskReportNarrative(u telegramapi.TextMask, links []messageEntity) bool {
 		visit(end[1])
 	}
 	visit(len(text))
-	return changed
+	finish()
+	return true
 }
 
 // A zero local score says nothing about whether a seller is soliciting
