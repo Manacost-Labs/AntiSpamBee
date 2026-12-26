@@ -82,11 +82,12 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	reasons = appendUnique(reasons, compactReasons...)
 	rules = append(rules, compactRules...)
 	discussion := IsAdDiscussion(content)
-	// Preserve already-proven VPN invitations with an imperative and
-	// destination. A price, mention or implicit CTA still needs a model.
-	directVPN := hasLink && containsString(reasons, ReasonVPNPromotion) &&
-		containsOfferToken(normalize(combined), "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите")
-	if deal := offeredDeal(combined, hasLink); deal != "" && !discussion && !directVPN {
+	// Adding a new short match must not demote an independent offer.
+	// An implicit VPN mention (e.g. a trial or tariff without a direct
+	// invitation) is ambiguous when the VPN rule is the only evidence.
+	implicitVPN := len(rules) == 1 && containsString(reasons, ReasonVPNPromotion) &&
+		!directVPNInvitation(combined, hasLink)
+	if deal := offeredDeal(combined, hasLink); deal != "" && !discussion && (score < .90 || implicitVPN) {
 		score = max(score, .95)
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation, deal)
 		rules = append(rules, "MESSAGE_AD_OFFER_"+deal)
@@ -328,9 +329,10 @@ func detectCommercialPromotion(combined string, hasLink bool, rulePrefix string)
 	channelPromotion := hasLink && containsAny(text, "канал", "группа", "сообщество") && containsAny(text,
 		"подпишись", "подписывайся", "подписывайтесь", "присоединяйся", "присоединяйтесь", "вступай", "вступайте",
 	)
-	shopPromotion := hasLink && containsAny(text, "лучшие цены", "низкие цены", "в наличии", "оформить заказ") && containsAny(text,
-		"каталог", "заказ", "доставка", "магазин",
-	)
+	// A catalog or an order form alone does not establish a sales pitch.
+	shopPromotion := hasLink && (containsAny(text, "лучшие цены", "низкие цены", "в наличии") &&
+		containsAny(text, "каталог", "заказ", "доставка", "магазин") ||
+		containsAny(text, "каталог товаров", "наш каталог") && containsAny(text, "заказывайте", "доставка", "оформить заказ"))
 	giveawayPromotion := hasLink && containsAny(text, "розыгрыш", "разыгрываем", "выиграй") && containsAny(text,
 		"приз", "подарок", "iphone", "айфон", "забери", "получи",
 	)

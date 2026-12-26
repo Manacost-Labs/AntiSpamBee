@@ -8,6 +8,8 @@ import (
 // Renderings like «V.Р.N» and «в п н» survive ordinary word splitting.
 // Require a transaction or direction to the advertiser in addition to the name.
 var (
+	// Keep punctuation after URLs, including a real trailing question.
+	linkQuery      = regexp.MustCompile(`(?i)(?:https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}/?)[^\s?«»“”„‘’"]*\?[^\s?«»“”„‘’"]+`)
 	quickPayment   = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:[1-9][0-9]{0,2}[.,][0-9]{3} *(?:₽|р|руб(?:лей|ля|ль)?)|[1-9][0-9]? *тыс(?:яч[аи]?)?)(?:$|[^\pL\pN])`)
 	vpnPriceHandle = regexp.MustCompile(`(?i)(?:^|_)vpn_?[1-9][0-9]{1,4}(?:rub|rubles|r)(?:_|$)`)
 	vpnSpelling    = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
@@ -22,7 +24,15 @@ func IsAdDiscussion(m MessageContent) bool {
 		return true
 	}
 	raw := strings.Join([]string{m.Text, m.Caption, m.OCRText}, " ")
+	// A referral query is not a question about a quoted product.
+	if strings.Contains(raw, "?") {
+		raw = linkQuery.ReplaceAllString(raw, " ")
+	}
 	text := normalize(raw)
+	if containsAny(text, "оформить заказ", "сделать заказ", "как заказать", "где заказать", "как оплатить заказ") &&
+		(containsOfferToken(text, "как", "где", "можно", "ли", "подскажите", "помогите", "получается", "почему") || strings.Contains(raw, "?")) {
+		return true
+	}
 	if strings.Contains(raw, "?") && strings.ContainsAny(raw, "«»“”„‘’\"") {
 		return true
 	}
@@ -45,6 +55,15 @@ func IsAdDiscussion(m MessageContent) bool {
 		return containsAny(text, "у кого", "кто платит", "стоит ли", "кто может помочь", "как подключ", "как установ", "как скачать", "подскажите", "посоветуйте", "кто пробовал", "кто пользуется", "кто нибудь", "какой впн", "какой vpn", "не работает", "не подключается", "перестал работать", "кто еще", "работает ли", "еще работает", "у меня перестал", "помогите настроить", "у вас работает")
 	}
 	return false
+}
+
+func directVPNInvitation(raw string, linked bool) bool {
+	if !linked {
+		return false
+	}
+	text := normalize(raw)
+	return containsOfferToken(text, "подключи", "подключите", "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите") ||
+		containsAny(text, "получи доступ", "получите доступ", "забудь про блокировки")
 }
 
 // Each new match is provisional. The model must independently support

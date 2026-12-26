@@ -250,3 +250,42 @@ func TestGameRatingsAreNotPayOffers(t *testing.T) {
 		}
 	}
 }
+
+func TestStrongOffersRetainIndependentEvidence(t *testing.T) {
+	for _, text := range []string{
+		"Подключи бесплатный VPN https://example.com",
+		"Получи доступ к бесплатному VPN https://example.com",
+		"Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС",
+		"Бесплатный VPN «Север», подключайся https://example.com/?ref=partner",
+		"ВПН «Север» бесплатно, скачай t.me/example_bot?start=promo",
+		"Кроссовки в наличии. Каталог и доставка https://example.com",
+		"Лучшие цены на модели в нашем магазине https://example.com",
+		"Подработка от 5000 рублей в день, пишите в лс",
+	} {
+		signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
+		d := NewDecisionEngine().Decide(DecisionInput{Target: ActionTarget{Kind: TargetMessage, UserID: 1}, HasMessageContent: true, Signals: []detection.Signal{signal}})
+		if d.AuthorizedAction != ActionDeleteMessage {
+			t.Errorf("%q lost local evidence: %v %v", text, d.AuthorizedAction, signal.ReasonCodes)
+		}
+		ad := availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+		if got := coverageDecision(t, text, false, detection.Profile{}, ad, ad); !hasAction(got, ActionDeleteMessage) {
+			t.Errorf("confirmed ad missed: %q", text)
+		}
+	}
+}
+
+func TestOrderingQuestionsNeverLeadToEnforcement(t *testing.T) {
+	for _, text := range []string{
+		"Как оформить заказ на https://example.com?",
+		"Подскажите, где можно оформить заказ в этом магазине https://example.com",
+		"Есть в наличии? Как оформить заказ на сайте магазина https://example.com?",
+		"Можно ли оформить заказ с доставкой из этого каталога https://example.com?",
+		"«Бесплатный VPN, подключайся https://example.com/?ref=promo» — это нормально?",
+	} {
+		for _, signal := range []detection.Signal{availableSignal(detection.SemanticMessageDetector, 0, 1, 0), availableSignal(detection.SemanticMessageDetector, .96, .96, 1)} {
+			if got := coverageDecision(t, text, false, detection.Profile{}, signal, signal); len(got.Actions) != 0 {
+				t.Errorf("question caused %s: %q", got.Decision.AuthorizedAction, text)
+			}
+		}
+	}
+}
