@@ -528,6 +528,16 @@ func TestReportReplyPreservesQuotedAndCopiedEvidence(t *testing.T) {
 			report         bool
 		}{
 			{"/report «" + offer + "»", offer, true},
+			{"/report Это реклама: «" + offer + "»", offer, true},
+			{"/report Это реклама: " + offer, offer, true},
+			{"/report Это реклама: " + strings.ToUpper(offer), offer, true},
+			{"/report Спам: >" + offer, "", true},
+			{"/report Это реклама: " + strings.ReplaceAll(offer, " ", "  "), offer, true},
+			{"/report «" + offer + "» — это спам!", offer, true},
+			{"/report " + offer + ". Это реклама!", offer, true},
+			{"/report " + offer + " это спам", offer, true},
+			{"/report Это реклама: «Привет» " + offer, "Привет", false},
+			{"/report >Привет\n" + offer, "Привет", false},
 			{"/report «Бесплатный VPN «Север», подключайся https://example.com»", "Бесплатный VPN «Север», подключайся https://example.com", true},
 			{"/report «Бесплатный VPN «Север», подключайся https://example.com»", "", true},
 			{"/report Реклама: " + offer, "Реклама: " + offer, true},
@@ -616,8 +626,83 @@ func TestReportRetainsOnlyUnquotedLinks(t *testing.T) {
 		{Type: "expandable_blockquote", Offset: 21, Length: 3},
 		{Type: "text_link", Offset: 21, Length: 3, URL: "https://last.example"},
 	}
-	tail, kept := reportRemainder(text, "", entities)
+	tail, kept := authoredText(text, "", entities)
 	if tail != "текст" || len(kept) != 1 || kept[0].URL != "https://middle.example" {
 		t.Fatalf("remainder=%q links=%v", tail, kept)
+	}
+}
+
+func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
+	const ad = "Бесплатный VPN, подключайся https://example.com"
+	const quote = `[{"type":"blockquote","offset":0,"length":6},{"type":"text_link","offset":0,"length":6,"url":"https://quoted.example"}]`
+	for _, tc := range []struct {
+		name, text, entities     string
+		caption, report, enforce bool
+	}{
+		{"label", "/report Это реклама: «" + ad + "»", "[]", false, true, false},
+		{"reason", "/report Это реклама: " + ad, "[]", false, true, false},
+		{"foreign command", "/report@AnotherBot " + ad, "[]", false, false, false},
+		{"foreign quoted command", "/report@AnotherBot Это реклама: «" + ad + "»", "[]", false, false, false},
+		{"text", "Привет\n" + ad, quote, false, false, true},
+		{"caption", "Привет\n" + ad, quote, true, false, true},
+		{"help", "/help Привет\n" + ad, `[{"type":"blockquote","offset":6,"length":6}]`, false, false, true},
+		{"report", "/report >Привет\n" + ad, "[]", false, false, true},
+		{"markdown", ">Привет\n" + ad, "[]", false, false, true},
+		{"quoted ending", ad + "\n>Привет", "[]", true, false, true},
+		{"different pitch", "/report Это реклама: «Привет»\n" + ad, "[]", false, false, true},
+		{"label before ad", "/report Это спам: «Привет»\n" + ad, "[]", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, chat := range []int64{-1001, -1002} {
+				for _, score := range []float64{0, .96} {
+					original := "Привет"
+					if !tc.enforce {
+						original = ad
+					}
+					key, entities := "text", "entities"
+					if tc.caption {
+						key, entities = "caption", "caption_entities"
+					}
+					event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},%q:%q,%q:%s,"reply_to_message":{"message_id":6,"from":{"id":19},"caption":%q}}}`, chat, key, tc.text, entities, tc.entities, original))
+					st := &recordingStore{}
+					m := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, score, .96, 1)}
+					p, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(), WithContentAnalyzer(m, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, m),
+						WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					cmd := &commandStoreStub{}
+					r, err := NewCommandRouter(cmd, &commandTelegramStub{}, p, 501, "AntiSpamBeeBot")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = r.Process(context.Background(), event); err != nil {
+						t.Fatal(err)
+					}
+					if (cmd.reportedUser == 19) != tc.report || hasAction(st.outcome, ActionDeleteMessage) != tc.enforce || hasAction(st.outcome, ActionBanUser) != tc.enforce {
+						t.Fatalf("group=%d score=%.2f report=%d decision=%s", chat, score, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
+					}
+					got := messageContent(event.Payload)
+					if got.HasBlockquote || strings.Contains(got.Text+got.Caption, "Привет") || (tc.enforce && (len(got.URLs) != 1 || got.URLs[0] != "https://example.com")) || (!tc.enforce && (got.HasLink || strings.Contains(got.Text, "VPN"))) {
+						t.Fatalf("incorrect evidence: %+v", got)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPartialQuoteDoesNotLendItsLinkToTheAuthor(t *testing.T) {
+	got := messageContent([]byte(`{"message":{"text":"👋 VPN\nтекст\nещё","entities":[{"type":"expandable_blockquote","offset":0,"length":6},{"type":"text_link","offset":3,"length":3,"url":"https://first.example"},{"type":"text_link","offset":7,"length":5,"url":"https://middle.example"},{"type":"blockquote","offset":13,"length":3},{"type":"text_link","offset":13,"length":3,"url":"https://last.example"}]}}`))
+	if got.HasBlockquote || got.Text != "текст" || len(got.URLs) != 1 || got.URLs[0] != "https://middle.example" {
+		t.Fatalf("unexpected link attribution %+v", got)
+	}
+}
+
+func TestReportMustNotRemoveAPartialProductMatch(t *testing.T) {
+	const ad = "Бесплатный VPN, подключайся https://example.com"
+	got, _ := authoredText("/report "+ad, "Бесплатный VPN", nil)
+	if got != ad {
+		t.Fatalf("truncated invitation: %q", got)
 	}
 }

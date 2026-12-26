@@ -335,7 +335,7 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 		if reply := update.Message.ReplyToMessage; reply != nil {
 			original = reply.Text + " " + reply.Caption
 		}
-		if remaining, _ := reportRemainder(update.Message.Text, original, update.Message.Entities); remaining == "" {
+		if remaining, _ := authoredText(update.Message.Text, original, update.Message.Entities); remaining == "" {
 			fields = fields[:1]
 		}
 	}

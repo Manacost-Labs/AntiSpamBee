@@ -820,7 +820,11 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 		Caption         string          `json:"caption"`
 		Entities        []messageEntity `json:"entities"`
 		CaptionEntities []messageEntity `json:"caption_entities"`
-		Poll            *struct {
+		Reply           struct {
+			Text    string `json:"text"`
+			Caption string `json:"caption"`
+		} `json:"reply_to_message"`
+		Poll *struct {
 			Question string `json:"question"`
 			Options  []struct {
 				Text string `json:"text"`
@@ -858,10 +862,12 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 		if candidate == nil {
 			continue
 		}
-		remaining, entities := reportRemainder(candidate.Text, "", candidate.Entities)
+		original := strings.TrimSpace(candidate.Reply.Text + " " + candidate.Reply.Caption)
+		remaining, entities := authoredText(candidate.Text, original, candidate.Entities)
+		caption, captionEntities := authoredText(candidate.Caption, original, candidate.CaptionEntities)
 		content := detection.MessageContent{
 			Text:    remaining,
-			Caption: candidate.Caption,
+			Caption: caption,
 		}
 		var extras []string
 		if poll := candidate.Poll; poll != nil {
@@ -882,7 +888,7 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 			content.Text = strings.TrimSpace(content.Text + "\n" + strings.Join(extras, "\n"))
 			content.Structured = true
 		}
-		for _, entity := range append(entities, candidate.CaptionEntities...) {
+		for _, entity := range append(entities, captionEntities...) {
 			if entity.Type == "blockquote" || entity.Type == "expandable_blockquote" {
 				content.HasBlockquote = true
 			}

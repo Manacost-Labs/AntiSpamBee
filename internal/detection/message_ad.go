@@ -87,7 +87,11 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	// invitation) is ambiguous when the VPN rule is the only evidence.
 	implicitVPN := len(rules) == 1 && containsString(reasons, ReasonVPNPromotion) &&
 		!explicitVPNPitch(normalize(combined))
-	if deal := offeredDeal(combined, hasLink); deal != "" && !discussion && (score < .90 || implicitVPN) {
+	deal := offeredDeal(combined, hasLink)
+	if implicitVPN && rublePrice.MatchString(combined) {
+		deal = ReasonVPNPromotion
+	}
+	if deal != "" && !discussion && (score < .90 || implicitVPN) {
 		score = max(score, .95)
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation, deal)
 		rules = append(rules, "MESSAGE_AD_OFFER_"+deal)

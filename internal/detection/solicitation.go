@@ -98,6 +98,12 @@ func IsAdDiscussion(m MessageContent) bool {
 		return true
 	}
 	if vpnSpelling.MatchString(text) {
+		// A past purchase alone does not invite anyone to sign up.
+		if containsOfferToken(text, "купил", "купила", "купили", "оплатил", "оплатила", "покупал", "покупала") &&
+			!explicitVPNPitch(text) && !m.HasLink && !containsLikelyLink(raw) && !compactOfferContactPattern.MatchString(raw) &&
+			!containsAny(text, "в лс", "в лич", "в профиле", "в био") {
+			return true
+		}
 		// A connectivity question can introduce a direct invitation. Only
 		// use the answer itself, after checking warnings and quoted material.
 		if _, answer, asked := strings.Cut(raw, "?"); asked {
