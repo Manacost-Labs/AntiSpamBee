@@ -863,11 +863,12 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 			continue
 		}
 		original := strings.TrimSpace(candidate.Reply.Text + " " + candidate.Reply.Caption)
-		remaining, entities := authoredText(candidate.Text, original, candidate.Entities)
-		caption, captionEntities := authoredText(candidate.Caption, original, candidate.CaptionEntities)
+		remaining, entities, sharedText := authoredContent(candidate.Text, original, candidate.Entities)
+		caption, captionEntities, sharedCaption := authoredContent(candidate.Caption, original, candidate.CaptionEntities)
 		content := detection.MessageContent{
-			Text:    remaining,
-			Caption: caption,
+			Text:               remaining,
+			Caption:            caption,
+			SharedReportPrefix: sharedText || sharedCaption,
 		}
 		var extras []string
 		if poll := candidate.Poll; poll != nil {

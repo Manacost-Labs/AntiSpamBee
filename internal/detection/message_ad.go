@@ -24,13 +24,14 @@ const (
 
 // MessageContent is the Telegram message content available to text detectors.
 type MessageContent struct {
-	Structured    bool `json:",omitempty"`
-	Text          string
-	Caption       string
-	OCRText       string
-	HasLink       bool
-	HasBlockquote bool `json:",omitempty"`
-	URLs          []string
+	Structured         bool `json:",omitempty"`
+	SharedReportPrefix bool `json:",omitempty"`
+	Text               string
+	Caption            string
+	OCRText            string
+	HasLink            bool
+	HasBlockquote      bool `json:",omitempty"`
+	URLs               []string
 }
 
 // MessageAdDetector detects prohibited commercial promotion in messages.
@@ -101,7 +102,9 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 		rules = append(rules, "MESSAGE_AD_SHORT_SOLICITATION")
 	}
 	// Text in a poll or keyboard may belong to separate choices.
-	if content.Structured && score >= .90 {
+	// A short report prefix may combine another user's product with
+	// a request directed at a moderator. Require model corroboration.
+	if (content.Structured || content.SharedReportPrefix) && score >= .90 {
 		reasons = appendUnique(reasons, ReasonShortSolicitation)
 	}
 	confidence := 0.92

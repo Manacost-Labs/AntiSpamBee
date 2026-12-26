@@ -817,3 +817,45 @@ func TestIndependentPromotionAfterShortCopy(t *testing.T) {
 		}
 	}
 }
+
+// A sales prefix copied from the original message may be followed by
+// either a seller address or a request for the moderator to contact the
+// reporter. The literal words alone cannot distinguish the two.
+func TestAmbiguousReportPrefixNeedsCorroboration(t *testing.T) {
+	for _, chat := range []int64{-1001, -1002} {
+		for _, cmd := range []string{"/report", "/report@AntiSpamBeeBot", "/report@AnotherBot"} {
+			for _, tc := range []struct {
+				tail      string
+				confirmed bool
+			}{
+				{", @admin напишите мне", false},
+				{", @moderator_123 пишите мне", false},
+				{", @trade_bot пишите мне", true},
+				{", пишите @trade_bot", true},
+				{", 5000 рублей в ЛС", true},
+			} {
+				payload := fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":"Продам аккаунт"}}}`, chat, cmd+" Продам аккаунт"+tc.tail)
+				risk := 0.0
+				if tc.confirmed {
+					risk = .96
+				}
+				model := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, risk, .96, 1)}
+				st := &recordingStore{}
+				p, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(), WithContentAnalyzer(model, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, model), WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := NewCommandRouter(&commandStoreStub{}, &commandTelegramStub{}, p, 501, "AntiSpamBeeBot")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = r.Process(context.Background(), telegramEvent(payload)); err != nil {
+					t.Fatal(err)
+				}
+				if (tc.confirmed && !hasAction(st.outcome, ActionDeleteMessage)) || (!tc.confirmed && (len(st.outcome.Actions) > 0 || st.outcome.Decision.AuthorizedAction != ActionReview)) {
+					t.Errorf("%d %s %s => %s", chat, cmd, tc.tail, st.outcome.Decision.AuthorizedAction)
+				}
+			}
+		}
+	}
+}

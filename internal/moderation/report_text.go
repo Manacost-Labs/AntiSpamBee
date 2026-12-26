@@ -30,29 +30,34 @@ var (
 	reportLabel  = regexp.MustCompile(`(?i)^[\s.!?…:—–,-]*(?:` + complaintWords + `)?[\s.!?…:—–,-]*$`)
 )
 
+type reportEvidence struct {
+	copied       bool
+	sharedPrefix bool
+}
+
 // A copy can be surrounded by free-form comments. Match the intact
 // source before applying entity offsets. Neither a fragment of a word
 // nor the beginning of a longer offer is a complete copied message.
-func maskReportCopy(u telegramapi.TextMask, original string) bool {
+func maskReportCopy(u telegramapi.TextMask, original string) reportEvidence {
 	text := u.Visible()
 	original = strings.TrimSpace(original)
 	if sameReportText(text, original) {
 		clear(u)
-		return true
+		return reportEvidence{copied: true}
 	}
 	words := strings.Fields(original)
 	if len(words) < 2 {
-		return false
+		return reportEvidence{}
 	}
 	for i, word := range words {
 		words[i] = regexp.QuoteMeta(word)
 	}
 	pattern, err := regexp.Compile(`(?i)` + strings.Join(words, `[\s\p{Z}]+`))
 	if err != nil {
-		return false
+		return reportEvidence{}
 	}
 	fullSource := len(words) > 2 || len(extractURLs(original)) > 0
-	copied := false
+	var evidence reportEvidence
 	for _, match := range pattern.FindAllStringIndex(text, -1) {
 		before, after := text[:match[0]], text[match[1]:]
 		prev, _ := utf8.DecodeLastRuneInString(before)
@@ -67,12 +72,15 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 			continue
 		}
 		if !fullSource && reportLabel.MatchString(before) && continuesOffer(after) {
+			// A new destination on a direct invitation is independent.
+			// A mention alone could address either the seller or a moderator.
+			evidence.sharedPrefix = len(extractURLs(after)) == 0
 			continue
 		}
 		u.Remove(unitsLen(before), unitsLen(text[match[0]:match[1]]))
-		copied = true
+		evidence.copied = true
 	}
-	return copied
+	return evidence
 }
 
 // Distinguish a copied message from a product prefix in an invitation.
@@ -99,15 +107,15 @@ func continuesOffer(after string) bool {
 	return salesSuffix.MatchString(strings.TrimRight(after, " .!?…"))
 }
 
-func maskReportEvidence(u telegramapi.TextMask, original string) bool {
-	copied := maskReportCopy(u, original)
+func maskReportEvidence(u telegramapi.TextMask, original string) reportEvidence {
+	evidence := maskReportCopy(u, original)
 	text := u.Visible()
 	if label := reportPrefix.FindString(text); label != "" {
 		u.Remove(0, unitsLen(label))
 		text = u.Visible()
 		if sameReportText(text, strings.TrimSpace(original)) {
 			clear(u)
-			return true
+			return reportEvidence{copied: true}
 		}
 	}
 	// The complaint label need not come first. Preserve unquoted text both
@@ -116,11 +124,11 @@ func maskReportEvidence(u telegramapi.TextMask, original string) bool {
 	for {
 		i := strings.IndexAny(text, "«“„‘\"'")
 		if i < 0 {
-			return copied
+			return evidence
 		}
 		_, rest, ok := detection.SplitLeadingQuote(text[i:])
 		if !ok {
-			return copied
+			return evidence
 		}
 		offset += unitsLen(text[:i])
 		length := unitsLen(text[i : len(text)-len(rest)])
@@ -133,6 +141,13 @@ func maskReportEvidence(u telegramapi.TextMask, original string) bool {
 // authoredText is shared by command routing and moderation of ordinary
 // messages, captions and commands addressed to other bots.
 func authoredText(text, original string, entities []messageEntity) (string, []messageEntity) {
+	remaining, links, _ := authoredContent(text, original, entities)
+	return remaining, links
+}
+
+// The last result flags an ambiguous product prefix carried over from
+// the message being reported. The command router only needs the text.
+func authoredContent(text, original string, entities []messageEntity) (string, []messageEntity, bool) {
 	commandEnd := 0
 	report := false
 	if strings.HasPrefix(strings.TrimSpace(text), "/") {
@@ -143,25 +158,25 @@ func authoredText(text, original string, entities []messageEntity) (string, []me
 	}
 	hasQuote := slices.ContainsFunc(entities, func(e messageEntity) bool { return e.Type == "blockquote" || e.Type == "expandable_blockquote" })
 	if !report && !hasQuote && !strings.Contains(text, ">") {
-		return text, entities
+		return text, entities, false
 	}
 
 	u := telegramapi.NewTextMask(text)
-	copied := false
+	var evidence reportEvidence
 	if report {
 		u.Remove(0, commandEnd)
-		copied = maskReportEvidence(u, original)
+		evidence = maskReportEvidence(u, original)
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
-	if report && len(links) == 0 && (reportLabel.MatchString(remaining) || (copied && reportComment(remaining))) {
-		return "", nil
+	if report && len(links) == 0 && (reportLabel.MatchString(remaining) || (evidence.copied && reportComment(remaining))) {
+		return "", nil, false
 	}
 	// Preserve the review-only treatment of a standalone quotation. Mixed
 	// messages supply only the author's own text and links to the models.
 	if !report && remaining == "" && strings.TrimSpace(text) != "" {
-		return text, []messageEntity{{Type: "blockquote"}}
+		return text, []messageEntity{{Type: "blockquote"}}, false
 	}
-	return remaining, links
+	return remaining, links, evidence.sharedPrefix
 }
 
 // Assess a separate offer on its own merits. After removing the source,
