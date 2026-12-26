@@ -218,18 +218,21 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 // Distinguish the seller's own invitation from a reporter describing
 // a transaction. These are routing cues only, never proof for a ban.
 const (
-	sellerVerbs = `(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|присылайте заявки|нужны курьеры|сделаю|разработаю|создам|настрою|сверстаю|пополняю|пополню|оформлю|selling|hiring)`
+	tradeVerbs  = `(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|присылайте заявки)`
+	sellerVerbs = `(?:` + tradeVerbs + `|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|нужны курьеры|selling|hiring)`
 	offerLabels = `(?:продажа|распродажа|набор|подработка от|подработка за|быстрая работ[её]нка)`
 )
 
 var (
+	ownTrade          = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + tradeVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
 	sellerVoice       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + sellerVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
 	saleLabel         = regexp.MustCompile(`(?i)(?:^|[^\pL])` + offerLabels + `(?:[^\pL]|$)`)
 	negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:(?:на)?пиши(?:те)?|` + salesInvitation + `|` + sellerVerbs + `|` + offerLabels + `)(?:[^\pL]|$)`)
 	proofLabel        = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:скрин(?:шот)?|пруф|доказательств|переписк)\pL*(?:[^\pL]|$)`)
-	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])пиши(?:те)?|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личку))(?:[^\pL]|$)`)
+	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:на)?пиши(?:те)?|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
 	sellerContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|контакты|заявки|подробности|связь)[\s:—-]+` + salesHandle + `(?:[^\pL\pN_]|$)`)
 	addressed         = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
+	sourceOwner       = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:него|не[её]|них)(?:[^\pL]|$)`)
 	lossNarrative     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
 	contactCTA        = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
 	reportContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
@@ -266,8 +269,31 @@ func sameReportSubject(text, original string) bool {
 
 func reportNarrative(text string) bool {
 	return reportRequest.MatchString(text) || lossNarrative.MatchString(text) ||
-		proofLabel.MatchString(text) || negatedInvitation.MatchString(text) ||
+		proofLabel.MatchString(text) || negatedInvitation.MatchString(text) || sourceOwner.MatchString(text) ||
 		(addressed.MatchString(text) && saleLabel.MatchString(text))
+}
+
+// Evaluate a whole passage: a position, rate and call to action may
+// occupy different sentences. A service verb such as "сделаю" only
+// counts with a commercial object recognized by the normal detector.
+// Never use a generic price/contact match to override a complaint.
+func independentOffer(passage string) bool {
+	if strings.TrimSpace(passage) == "" {
+		return false
+	}
+	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: passage})
+	if signal.EvidenceCoverage < .5 || signalScore(signal) < .9 {
+		return false
+	}
+	for _, reason := range signal.ReasonCodes {
+		switch reason {
+		case detection.ReasonRecruitmentSpam, detection.ReasonServiceOffer,
+			detection.ReasonEducationDocumentOffer, detection.ReasonInformalJobOffer,
+			detection.ReasonOpaqueTradeOffer, detection.ReasonAdultContent:
+			return true
+		}
+	}
+	return false
 }
 
 // Within a complaint the default attribution is to the reported user.
@@ -282,7 +308,7 @@ func maskReportNarrative(u telegramapi.TextMask, original string) bool {
 	start, offset, passageStart := 0, 0, 0
 	soliciting := false
 	finish := func() {
-		if !soliciting {
+		if !soliciting && passageStart < offset && !independentOffer(u[passageStart:offset].Visible()) {
 			u.Remove(passageStart, offset-passageStart)
 		}
 		soliciting = false
@@ -293,8 +319,13 @@ func maskReportNarrative(u telegramapi.TextMask, original string) bool {
 		n := unitsLen(sentence)
 		narrative := reportNarrative(sentence)
 		affirmative := negatedInvitation.ReplaceAllString(sentence, " ")
-		outreach := sellerVoice.MatchString(affirmative) || sellerContact.MatchString(affirmative) ||
-			(!proofLabel.MatchString(sentence) && directContact.MatchString(affirmative))
+		// Evidence sharing and requests to a moderator are not seller
+		// speech merely because they contain a first-person verb.
+		// An instruction to reply can address a moderator. Within a
+		// complaint, require a distinct seller or an authored offer.
+		ownOffer := strings.Contains(strings.ToLower(affirmative), "у меня") && saleLabel.MatchString(affirmative)
+		outreach := ownTrade.MatchString(affirmative) || sellerContact.MatchString(affirmative) ||
+			((!narrative || ownOffer) && directContact.MatchString(affirmative))
 		if narrative && !outreach {
 			finish()
 			u.Remove(offset, n)
