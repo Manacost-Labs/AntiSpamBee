@@ -267,6 +267,13 @@ func TestStrongOffersRetainIndependentEvidence(t *testing.T) {
 		"Не работает Telegram? Подключайся к бесплатному VPN https://example.com",
 		"Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС. Это не скам!",
 		"Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС. Опыт не нужен!",
+		"Нужны курьеры. Оплата 13 000 рублей за смену. Интересны детали? Опыт не нужен, вложения не нужны!",
+		"Не нужны документы, не нужны вложения, опыт не нужен! Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС.",
+		"Не работает Telegram? Подключайся к бесплатному VPN https://example.com. Не нужны данные карты!",
+		"Не работает Telegram? Подключайся к бесплатному VPN https://example.com. Номер телефона не нужен. Вложения не нужны!",
+		"Не работает Telegram? Подключайся к бесплатному VPN https://example.com. Мы не храним логи!",
+		"Не подключается Telegram? Подключайся к бесплатному VPN https://example.com.",
+		"Не скачиваются файлы? Скачай бесплатный VPN https://example.com.",
 		"Нужны курьеры опыт не нужен. Оплата 13 000 рублей за смену. Пишите в ЛС.",
 		"Нужны курьеры, оплата 13 000 рублей за смену. Интересны детали? Не нужны никакие документы!",
 		"Нужны курьеры, опыт не нужен, оплата 13 000 рублей за смену. Пишите в ЛС.",
@@ -341,6 +348,12 @@ func TestScamQuestionsAndVPNDiscussions(t *testing.T) {
 		"Не нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС.",
 		"Не нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС. Опыт не нужен!",
 		"Мне не нужен бесплатный VPN без ограничений",
+		"Не работает Telegram? Не подключайся к бесплатному VPN https://example.com. Не нужны данные карты!",
+		"Не устанавливайте бесплатный VPN https://example.com",
+		"Не скачивайте бесплатный VPN https://example.com",
+		"Установил бесплатный VPN вчера",
+		"Установила бесплатный VPN вчера",
+		"Скачал бесплатный VPN вчера",
 		"Нужны курьеры. Оплата 13 000 рублей за смену. Это не скам, кто знает?",
 		"Мне прислали: Нужны курьеры. Оплата 13 000 рублей за смену. Опыт не нужен!",
 		"Не ведитесь! Подключайся к бесплатному VPN https://example.com. Не нужны данные карты!",
@@ -356,5 +369,27 @@ func TestScamQuestionsAndVPNDiscussions(t *testing.T) {
 				t.Errorf("%q queued %s", text, got.Decision.AuthorizedAction)
 			}
 		}
+	}
+}
+
+func TestImplicitVPNRequiresIndependentSupport(t *testing.T) {
+	for _, text := range []string{"Бесплатный VPN без ограничений", "ВПН без блокировок бесплатно", "Установил бесплатный VPN вчера", "Бесплатный VPN https://example.com"} {
+		local := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
+		decision := NewDecisionEngine().Decide(DecisionInput{Target: ActionTarget{Kind: TargetMessage, UserID: 1}, HasMessageContent: true, Signals: []detection.Signal{local}})
+		if decision.AuthorizedAction == ActionDeleteMessage || decision.AuthorizedAction == ActionBanUser {
+			t.Errorf("rules alone enforced %q", text)
+		}
+		clear := availableSignal(detection.SemanticMessageDetector, 0, 1, 1)
+		if got := coverageDecision(t, text, false, detection.Profile{}, clear, clear); len(got.Actions) != 0 {
+			t.Errorf("benign verdict led to %s on %q", got.Decision.AuthorizedAction, text)
+		}
+		profile := detection.Profile{PersonalChannel: &detection.PersonalChannel{RecentPosts: []string{text, text}}}
+		if got := coverageDecision(t, "Привет", false, profile, clear, clear); len(got.Actions) != 0 {
+			t.Errorf("implicit channel led to %s on %q", got.Decision.AuthorizedAction, text)
+		}
+	}
+	yes := availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+	if got := coverageDecision(t, "Бесплатный VPN без ограничений", false, detection.Profile{}, yes, yes); !hasAction(got, ActionDeleteMessage) {
+		t.Error("confirmed pitch missed")
 	}
 }

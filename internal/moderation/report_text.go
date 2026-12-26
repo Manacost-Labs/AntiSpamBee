@@ -60,14 +60,13 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 			continue
 		}
 		next, _ := utf8.DecodeRuneInString(after)
-		// A short name can be the beginning of the author's offer.
-		// Look at the adjoining clause, not a label elsewhere in the reply.
-		// A separate sentence still gets screened on its own.
-		separate := unicode.IsSpace(next) || unicode.IsPunct(next)
-		boundary := after == "" || strings.ContainsRune("\r\n.!?…»”’\"')]", next) ||
-			(separate && (fullSource || !continuesOffer(after))) ||
-			strings.HasPrefix(strings.TrimSpace(after), "(")
-		if !boundary && !reportLabel.MatchString(after) {
+		// A symbol (including an emoji) separates a complete copy just
+		// like punctuation. Never infer a sale from a price or a handle
+		// somewhere else in a complaint.
+		if unicode.IsLetter(next) || unicode.IsDigit(next) {
+			continue
+		}
+		if !fullSource && reportLabel.MatchString(before) && continuesOffer(after) {
 			continue
 		}
 		u.Remove(unitsLen(before), unitsLen(text[match[0]:match[1]]))
@@ -76,19 +75,28 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 	return copied
 }
 
-// Evidence must come from the writer. A mention, a discussion of a link
-// or a reference to a private message is not a sales invitation. Keep a
-// short product prefix only when the writer adds terms or a call to action.
-func continuesOffer(after string) bool {
-	clause := strings.TrimLeft(after, " ,:;–—-\t")
-	if end := strings.IndexAny(clause, "\r\n!?…"); end >= 0 {
-		clause = clause[:end]
-	}
-	return reportPrice.MatchString(clause) || len(extractURLs(clause)) > 0 || callsForAction(clause)
-}
+// Distinguish a copied message from a product prefix in an invitation.
+// The entire suffix must be a transaction, not just contain one word or
+// amount compatible with a sale. Other text is screened without the copy.
+const (
+	salesPrice      = `(?:(?:за |по цене )?(?:[₽$€] *\d+|\d+(?: \d{3})? *(?:[₽$€]|руб(?:лей|ля|ль)?|р|[кk])))`
+	salesHandle     = `@[a-z][a-z0-9_]{3,31}`
+	salesContact    = `(?:в лс|в личку|в директ|в личные сообщения|мне|` + salesHandle + `)`
+	salesInvitation = `(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|забирай(?:те)?|получи(?:те)?|обращай(?:ся|тесь)|свяжи(?:сь|тесь))`
+)
 
-func callsForAction(text string) bool {
-	return offerContinuation.MatchString(text) || directContact.MatchString(strings.Trim(text, " ,:;–—-\t.!?"))
+var salesSuffix = regexp.MustCompile(`(?i)^(?:` +
+	salesPrice + `|(?:` + salesPrice + `[ ,:]+)?(?:` +
+	`(?:` + salesHandle + `[ ,:]+)?(?:на)?пиши(?:те)?[ ,:]+` + salesContact +
+	`|в лс|в личку|в директ|(?:ссылка|подробности) в (?:профиле|био|личке|лс)|` +
+	salesInvitation + `[ ,:]+(?:` + salesContact + `|(?:https?://|t\.me/)\S+)))$`)
+
+func continuesOffer(after string) bool {
+	after = strings.TrimLeft(after, " ,:;–—-\t")
+	if strings.ContainsAny(after, "\n\r") {
+		return false
+	}
+	return salesSuffix.MatchString(strings.TrimRight(after, " .!?…"))
 }
 
 func maskReportEvidence(u telegramapi.TextMask, original string) bool {
@@ -156,31 +164,12 @@ func authoredText(text, original string, entities []messageEntity) (string, []me
 	return remaining, links
 }
 
-// A copied message with a request for moderator intervention is still a
-// complaint. Extra offers, prices and contact destinations go through the
-// normal processor independently, without using the copied source.
+// Assess a separate offer on its own merits. After removing the source,
+// a reported loss or a moderator mention is not a transaction by itself.
 func reportComment(text string) bool {
-	if len(extractURLs(text)) != 0 {
-		return false
-	}
-	// One addressee can appear anywhere in a complaint, including a
-	// username containing digits. Evaluate the original remaining text
-	// below so it can still supply contact information to a separate ad.
-	plain := text
-	if loc := reportAddressee.FindStringIndex(text); loc != nil {
-		plain = text[:loc[0]] + " " + text[loc[1]:]
-	}
-	if strings.ContainsAny(plain, "@₽$€") || strings.IndexFunc(plain, unicode.IsDigit) >= 0 ||
-		callsForAction(text) {
+	if len(extractURLs(text)) != 0 || continuesOffer(text) {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
 	return signal.Score == nil || *signal.Score == 0
 }
-
-var (
-	offerContinuation = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|забирай(?:те)?|получи(?:те)?|обращай(?:ся|тесь)|свяжи(?:сь|тесь)|по цене)(?:$|[^\pL])`)
-	directContact     = regexp.MustCompile(`(?i)(?:^(?:в лс|в личку|в директ)$|(?:^|[^\pL])(?:(?:на)?пиши(?:те)?(?:$|[ ,:]+(?:мне|в |@))|(?:ссылка|подробности) (?:в профиле|в био|в личке|в лс)))`)
-	reportPrice       = regexp.MustCompile(`(?i)(?:[₽$€]\s*\d|\d\s*(?:[₽$€]|руб(?:лей|ля|ль)?|р|[кk])(?:[^\pL\pN]|$))`)
-	reportAddressee   = regexp.MustCompile(`(?:^|[\s,.:;!?()—–-])@[a-zA-Z][a-zA-Z0-9_]{3,31}\b`)
-)

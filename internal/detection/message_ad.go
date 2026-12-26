@@ -88,7 +88,7 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	implicitVPN := len(rules) == 1 && containsString(reasons, ReasonVPNPromotion) &&
 		!explicitVPNPitch(normalize(combined))
 	deal := offeredDeal(combined, hasLink)
-	if implicitVPN && rublePrice.MatchString(combined) {
+	if implicitVPN {
 		deal = ReasonVPNPromotion
 	}
 	if deal != "" && !discussion && (score < .90 || implicitVPN) {

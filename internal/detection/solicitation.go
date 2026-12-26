@@ -10,14 +10,15 @@ import (
 // Require a transaction or direction to the advertiser in addition to the name.
 var (
 	// Keep punctuation after URLs, including a real trailing question.
-	linkQuery      = regexp.MustCompile(`(?i)(?:https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}/?)[^\s?«»“”„‘’"]*\?[^\s?«»“”„‘’"]+`)
-	scamDenial     = regexp.MustCompile(`(?i)(^|[^\pL])(?:это\s+)?не\s+(?:скам|развод|обман|спам)([^\pL\pN]|$)`)
-	scamQuestion   = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:скам|развод|обман|спам)[^.!…?\r\n]*\?`)
-	quickPayment   = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:[1-9][0-9]{0,2}[.,][0-9]{3} *(?:₽|р|руб(?:лей|ля|ль)?)|[1-9][0-9]? *тыс(?:яч[аи]?)?)(?:$|[^\pL\pN])`)
-	vpnPriceHandle = regexp.MustCompile(`(?i)(?:^|_)vpn_?[1-9][0-9]{1,4}(?:rub|rubles|r)(?:_|$)`)
-	vpnSpelling    = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
-	rublePrice     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])[1-9][0-9]{1,5}(?: [0-9]{3})?\s*(?:₽|р|руб(?:лей|ля|ль)?)(?:$|[^\pL\pN])`)
-	paidTask       = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + largePayment + `|[1-9][0-9]? ?[кk])(?:$|[^\pL\pN])`)
+	linkQuery         = regexp.MustCompile(`(?i)(?:https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}/?)[^\s?«»“”„‘’"]*\?[^\s?«»“”„‘’"]+`)
+	scamDenial        = regexp.MustCompile(`(?i)(^|[^\pL])(?:это\s+)?не\s+(?:скам|развод|обман|спам)([^\pL\pN]|$)`)
+	scamQuestion      = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:скам|развод|обман|спам)[^.!…?\r\n]*\?`)
+	quickPayment      = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:[1-9][0-9]{0,2}[.,][0-9]{3} *(?:₽|р|руб(?:лей|ля|ль)?)|[1-9][0-9]? *тыс(?:яч[аи]?)?)(?:$|[^\pL\pN])`)
+	vpnPriceHandle    = regexp.MustCompile(`(?i)(?:^|_)vpn_?[1-9][0-9]{1,4}(?:rub|rubles|r)(?:_|$)`)
+	negatedActivation = regexp.MustCompile(`(?:^| )не (?:подключай|подключи|скачай|скачивай|устанавливай|установи|переходи|пользуй|используй|получай)(?:сь|ся|те|тесь)?(?: |$)`)
+	vpnSpelling       = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
+	rublePrice        = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])[1-9][0-9]{1,5}(?: [0-9]{3})?\s*(?:₽|р|руб(?:лей|ля|ль)?)(?:$|[^\pL\pN])`)
+	paidTask          = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + largePayment + `|[1-9][0-9]? ?[кk])(?:$|[^\pL\pN])`)
 )
 
 // SplitLeadingQuote consumes one balanced quotation, including nested
@@ -111,8 +112,13 @@ func IsAdDiscussion(m MessageContent) bool {
 		return true
 	}
 	if vpnSpelling.MatchString(text) {
+		// Scope "не" to the activation verb. Unrelated assurances (e.g.
+		// "мы не храним логи") do not make an invitation a warning.
+		if negatedActivation.MatchString(text) {
+			return true
+		}
 		// Personal use or a past purchase alone does not invite others to sign up.
-		if containsOfferToken(text, "купил", "купила", "купили", "оплатил", "оплатила", "покупал", "покупала", "пользуюсь", "пользуемся", "пользовался", "пользовалась", "использую") &&
+		if containsOfferToken(text, "купил", "купила", "купили", "оплатил", "оплатила", "покупал", "покупала", "пользуюсь", "пользуемся", "пользовался", "пользовалась", "использую", "установил", "установила", "установили", "скачал", "скачала", "скачали", "подключил", "подключила", "подключили") &&
 			!explicitVPNPitch(text) && !m.HasLink && !containsLikelyLink(raw) && !compactOfferContactPattern.MatchString(raw) &&
 			!containsAny(text, "в лс", "в лич", "в профиле", "в био") {
 			return true
@@ -121,7 +127,7 @@ func IsAdDiscussion(m MessageContent) bool {
 		// use the answer itself, after checking warnings and quoted material.
 		if _, answer, asked := strings.Cut(raw, "?"); asked {
 			a := normalize(answer)
-			if vpnSpelling.MatchString(a) && vpnInvitation(a) && !strings.Contains(answer, "?") && !containsOfferToken(a, "не", "как", "почему", "где", "ли") {
+			if vpnSpelling.MatchString(a) && vpnInvitation(a) && !strings.Contains(answer, "?") && !containsOfferToken(a, "как", "почему", "где", "ли") {
 				return false
 			}
 		}

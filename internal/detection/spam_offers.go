@@ -69,7 +69,8 @@ var (
 	negatedPitch = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|нужен|нужны|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
 	// Only exclude an explicitly optional requirement. A negation of
 	// the job itself must survive even in a post mentioning both.
-	optionalRequirement = regexp.MustCompile(`(?:^| )(?:(?:не нужен|не нужны) ` + requirementModifier + requirement + `|` + requirement + ` (?:не нужен|не нужны))(?: |$)`)
+	// Consume runs together so neighbouring clauses can share a separator.
+	optionalRequirement = regexp.MustCompile(`(?:^| )(?:(?:(?:не нужен|не нужны) ` + requirementModifier + requirement + `|` + requirement + ` (?:не нужен|не нужны))(?: |$))+`)
 	// Reports can put the source before or after the quoted text, with
 	// intervening words. Match receipt and reported speech as whole words
 	// so an invitation such as "напишите мне в ЛС" still counts as a pitch.
