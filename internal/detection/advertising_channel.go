@@ -123,7 +123,7 @@ func possibleChannelPromotionWarning(value string) bool {
 }
 
 func confirmedChannelOffer(post string, signal Signal) bool {
-	if signal.Status != StatusAvailable || signal.Score == nil || *signal.Score < .9 ||
+	if slices.Contains(signal.ReasonCodes, ReasonShortSolicitation) || signal.Status != StatusAvailable || signal.Score == nil || *signal.Score < .9 ||
 		signal.EvidenceCoverage < .5 {
 		return false
 	}

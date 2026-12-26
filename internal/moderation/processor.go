@@ -320,6 +320,14 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	if useSemantic && !confirmedEducationChannel {
 		addSemanticSignal()
 	}
+	discussion := detection.IsAdDiscussion(message)
+	if discussion {
+		for i, s := range signals {
+			if s.Detector == detection.SemanticMessageDetector || s.Detector == "model.jev_advertising" {
+				signals[i].EvidenceCoverage = 0
+			}
+		}
+	}
 	preliminaryInput := DecisionInput{Target: actionTarget, Signals: signals, HasMessageContent: hasMessageContent}
 	preliminary := p.decisions.Decide(preliminaryInput)
 	// A provisional pitch warrants review but should not consume a retry that
@@ -340,7 +348,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	policy := CommunityPolicy{ChatID: target.ChatID, ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true}
 	operations := knownMessageAuthor && slices.Contains(p.operationsChatIDs, target.ChatID)
 	var indicators []CampaignIndicator
-	if operations && !detection.IsPromotionWarning(message.Text+" "+message.Caption+" "+message.OCRText) {
+	if operations && !discussion {
 		indicators = campaignIndicators(p.campaignKey, message, attachment.StableImageID())
 	}
 	needsReviewPolicy := operations && (len(indicators) > 0 || ocrFailureSignal != nil || slices.ContainsFunc(signals, func(signal detection.Signal) bool {

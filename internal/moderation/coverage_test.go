@@ -1,0 +1,128 @@
+package moderation
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"antispambee/internal/detection"
+)
+
+func coverageDecision(t *testing.T, text string, quoted bool, profile detection.Profile, signal detection.Signal, verify detection.Signal) Outcome {
+	t.Helper()
+	st := &recordingStore{}
+	policy := CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}
+	p, err := NewProcessor(st, &profileFetcherStub{profile: profile}, detection.NewProfileDetector(),
+		WithContentAnalyzer(&contentAnalyzerStub{signal: signal}, &imageDownloaderStub{}, -1001),
+		WithSemanticAnalyzer(&semanticAdStub{signal: availableSignal("model.jev_advertising", .98, .75, .5)}),
+		WithAdvertisingAutoban(-1001, &contentAnalyzerStub{signal: verify}),
+		WithPolicyStore(&communityPolicyStub{policy: policy}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := map[string]any{"text": text, "from": map[string]any{"id": 42}, "message_id": 7, "chat": map[string]any{"id": -1001, "type": "supergroup"}}
+	if quoted {
+		message["entities"] = []map[string]any{{"type": "blockquote", "offset": 0, "length": len([]rune(text))}}
+	}
+	payload, err := json.Marshal(map[string]any{"message": message})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Process(context.Background(), telegramEvent(string(payload))); err != nil {
+		t.Fatal(err)
+	}
+	return st.outcome
+}
+
+func TestAdDiscussionsNeverQueueEnforcement(t *testing.T) {
+	for _, tc := range []struct {
+		text   string
+		quoted bool
+	}{
+		{"Вот каталог карт после патча https://example.com/cards", false},
+		{"Где можно найти каталог карт Hearthstone? Я смотрю тут https://example.com/cards", false},
+		{"У кого-нибудь работает бесплатный VPN по этой ссылке? https://example.com", false},
+		{"Как подключить VPN для игры? https://example.com", false},
+		{"В личку пришло: «Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс». Это скам?", false},
+		{"В ЛС написали: «Продам аккаунт за 5000 рублей, пишите в ЛС». Это развод?", false},
+		{"В ЛС написали: «Займ без отказа за 5 минут, оформить сейчас». Скам?", false},
+		{"Как пожаловаться на сообщение «Сделаю сайт, пишите в личку»?", false},
+		{"Никогда не покупайте аккаунты. «Продам аккаунт за 5000 рублей, пишите в ЛС» — типичный обман.", false},
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс", true},
+		{"Бесплатный VPN, подключайся https://example.com", true},
+		{"Мне вчера предложили быструю работу за 5000 рублей. Это скам?", false},
+		{"Быстрая работенка 5000 рублей? Кто-то еще такое получил?", false},
+		{"Вчера за тренировку заплатил 900 рублей. Кто ещё играет?", false},
+		{"Подскажите, как оплатить Telegram Premium за год?", false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			other := availableSignal(detection.SemanticMessageDetector, 0, 1, 0)
+			got := coverageDecision(t, tc.text, tc.quoted, detection.Profile{}, other, other)
+			if len(got.Actions) != 0 {
+				t.Errorf("discussion led to %s", got.Decision.AuthorizedAction)
+			}
+		})
+	}
+}
+
+func TestPaidOffersWithCheckedMessageEvidence(t *testing.T) {
+	for _, text := range []string{
+		"Быстрая работенка 5000 рублей",
+		"Быстрая работёнка, 5 000 ₽ за вечер. Пиши в лс",
+		"Лёгкая подработка, от 5000р. Подробности в личку",
+		"Есть работёнка на пару часов, 5000 руб, пишите мне",
+		"Несложная работа за 5к, пишите в личку",
+		"Плачу за отзывы на маркетплейсах, от 3000 в день, напиши мне",
+		"Ищу курьера на вечер, заплачу 6500 за три часа, в личку",
+		"Буст до легенды за 1500 рублей, заказы в личку",
+		"Персональные тренировки по Hearthstone, 900 рублей за час. Запись в ЛС.",
+		"Смонтирую ваш ролик за 2500 рублей, заказы в личку",
+		"Продам подписку Telegram Premium на год, писать в личку",
+		"Пополняю баланс Battle.net, комиссия 7%. Заказ в ЛС",
+		"Получай 500 рублей за регистрацию по моей ссылке https://example.com",
+		"Забери бесплатные паки для Hearthstone, переходи на https://example.com/gift",
+		"Hiring now! Earn $150 daily working from home, contact us https://example.com",
+		"В П Н без лимитов на месяц 99р @test_proxy",
+		"ВПН за 150 рублей в месяц, пиши в лс",
+		"V.P.N. 7 дней бесплатно @test_proxy",
+		"VPN в шапке профиля. Подключение за минуту",
+		"ВПН без ограничений, ссылка в профиле",
+		"Наш VРN, пробный период по ссылке https://example.com",
+	} {
+		t.Run(text, func(t *testing.T) {
+			failed := detection.Signal{Detector: detection.SemanticMessageDetector, Status: detection.StatusError}
+			got := coverageDecision(t, text, false, detection.Profile{}, failed, failed)
+			if !hasAction(got, ActionDeleteMessage) || hasAction(got, ActionBanUser) {
+				t.Errorf("want corroborated deletion only, got %s", got.Decision.AuthorizedAction)
+			}
+			other := availableSignal(detection.SemanticMessageDetector, 0, 1, 0)
+			got = coverageDecision(t, text, false, detection.Profile{}, other, other)
+			if len(got.Actions) != 0 || got.Decision.AuthorizedAction != ActionReview {
+				t.Errorf("want review on contrary verdict, got %s", got.Decision.AuthorizedAction)
+			}
+		})
+	}
+}
+
+func TestReportedOffersStayProtectedEvenWhenModelsMisreadTheQuote(t *testing.T) {
+	ad := availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+	for _, text := range []string{"В личку пишут: «Сделаю сайт, пишите в личку». Скам?", "Мне пришло в ЛС: Быстрая работенка, 5000 рублей", "Прислали такое объявление — Бесплатный VPN, подключайся @test_proxy", "Как пожаловаться на сообщение «Сделаю сайт, пишите в личку»?", "Говорят, это мошенники: набор сотрудников, удаленная работа, пишите в ЛС"} {
+		got := coverageDecision(t, text, false, detection.Profile{}, ad, ad)
+		if len(got.Actions) != 0 {
+			t.Errorf("automated action on reported speech %q", text)
+		}
+	}
+	if got := coverageDecision(t, "Бесплатный VPN, подключайся https://example.com", true, detection.Profile{}, ad, ad); len(got.Actions) != 0 {
+		t.Error("automatic action on Telegram quote")
+	}
+}
+
+func TestVPNQuestionsAreNotProofOfAnAdvertisingChannel(t *testing.T) {
+	other := availableSignal(detection.SemanticProfileDetector, 0, 1, 0)
+	for _, text := range []string{"Как подключить VPN для игры? https://example.com", "У кого-нибудь работает бесплатный VPN по этой ссылке? https://example.com", "В П Н без лимитов на месяц 99р @test_proxy", "Подскажите, где взять бесплатный VPN? https://example.com"} {
+		got := coverageDecision(t, "Обсуждаем колоду", false, detection.Profile{PersonalChannel: &detection.PersonalChannel{RecentPosts: []string{text}}}, other, other)
+		if len(got.Actions) != 0 {
+			t.Errorf("action on unconfirmed channel %q", text)
+		}
+	}
+}

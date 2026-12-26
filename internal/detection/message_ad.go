@@ -51,7 +51,7 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	base := Signal{
 		SchemaVersion:   "1",
 		Detector:        "message.commercial_promotion",
-		DetectorVersion: "message-ad-v7",
+		DetectorVersion: "message-ad-v8",
 		Category:        "spam.advertising",
 		ReasonCodes:     []string{},
 		MatchedRules:    []string{},
@@ -80,7 +80,12 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	}
 	reasons = appendUnique(reasons, compactReasons...)
 	rules = append(rules, compactRules...)
-	if score < .90 && !content.HasBlockquote && shortSolicitation(combined, hasLink) {
+	discussion := IsAdDiscussion(content)
+	if deal := offeredDeal(combined, hasLink); deal != "" && !discussion {
+		score = max(score, .95)
+		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation, deal)
+		rules = append(rules, "MESSAGE_AD_OFFER_"+deal)
+	} else if score < .90 && !content.HasBlockquote && shortSolicitation(combined, hasLink) {
 		score = .95
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation)
 		rules = append(rules, "MESSAGE_AD_SHORT_SOLICITATION")
@@ -93,9 +98,8 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	base.Severity = severityFor(score)
 	base.ReasonCodes = reasons
 	base.MatchedRules = rules
-	if score >= .9 && IsPromotionWarning(combined) {
+	if score >= .9 && discussion {
 		// Context is ambiguous, not proven benign: retain the risk for review.
-		// A separate semantic detector may still find active promotion.
 		base.EvidenceCoverage = 0
 		base.ReasonCodes = appendUnique(base.ReasonCodes, "POSSIBLE_QUOTATION_OR_WARNING")
 	}
@@ -315,8 +319,8 @@ func detectCommercialPromotion(combined string, hasLink bool, rulePrefix string)
 	channelPromotion := hasLink && containsAny(text, "канал", "группа", "сообщество") && containsAny(text,
 		"подпишись", "подписывайся", "подписывайтесь", "присоединяйся", "присоединяйтесь", "вступай", "вступайте",
 	)
-	shopPromotion := hasLink && containsAny(text, "лучшие цены", "низкие цены", "каталог", "в наличии") && containsAny(text,
-		"цены", "каталог", "заказ", "доставка", "магазин",
+	shopPromotion := hasLink && containsAny(text, "лучшие цены", "низкие цены", "в наличии", "оформить заказ") && containsAny(text,
+		"каталог", "заказ", "доставка", "магазин",
 	)
 	giveawayPromotion := hasLink && containsAny(text, "розыгрыш", "разыгрываем", "выиграй") && containsAny(text,
 		"приз", "подарок", "iphone", "айфон", "забери", "получи",
