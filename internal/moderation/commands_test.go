@@ -640,6 +640,16 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 		caption, report, enforce bool
 	}{
 		{"label", "/report Это реклама: «" + ad + "»", "[]", false, true, false},
+		{"ban request", "/report Это реклама: " + ad + ". Забаньте его!", "[]", false, true, false},
+		{"parentheses", "/report " + ad + " (спам)", "[]", false, true, false},
+		{"comma", "/report " + ad + ", забаньте пожалуйста!", "[]", false, true, false},
+		{"colon", "/report " + ad + ": жалоба на спам", "[]", false, true, false},
+		{"free text", "/report " + ad + ". Пожалуйста, проверьте этого человека.", "[]", false, true, false},
+		{"copy and quote", "/report\nПривет\n" + ad, `[{"type":"blockquote","offset":8,"length":6}]`, false, true, false},
+		{"foreign copy and quote", "/report@AnotherBot\nПривет\n" + ad, `[{"type":"blockquote","offset":19,"length":6}]`, false, false, false},
+		{"copy and quote with comment", "/report\nПривет\n" + ad + ". Это спам!", `[{"type":"blockquote","offset":8,"length":6}]`, false, true, false},
+		{"copy with markup", "/report >Привет\n" + ad, "[]", false, true, false},
+		{"other ad after copy", "/report " + ad + ".\nПодключи бесплатный VPN https://example.com", "[]", false, false, true},
 		{"reason", "/report Это реклама: " + ad, "[]", false, true, false},
 		{"foreign command", "/report@AnotherBot " + ad, "[]", false, false, false},
 		{"foreign quoted command", "/report@AnotherBot Это реклама: «" + ad + "»", "[]", false, false, false},
@@ -656,8 +666,14 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 			for _, chat := range []int64{-1001, -1002} {
 				for _, score := range []float64{0, .96} {
 					original := "Привет"
-					if !tc.enforce {
+					if !tc.enforce || tc.name == "other ad after copy" {
 						original = ad
+					}
+					if strings.Contains(tc.name, "copy and quote") {
+						original = "Привет\n" + ad
+					}
+					if tc.name == "copy with markup" {
+						original = ">Привет\n" + ad
 					}
 					key, entities := "text", "entities"
 					if tc.caption {

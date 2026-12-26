@@ -129,23 +129,20 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		if message.isChannelService() {
 			continue
 		}
-		text := message.Text
-		if text == "" {
-			text = message.Caption
+		raw, entities := message.Text, message.Entities
+		if raw == "" {
+			raw, entities = message.Caption, message.CaptionEntities
 		}
-		quoted, hiddenLink := false, false
-		for _, e := range append(message.Entities, message.CaptionEntities...) {
-			switch e.Type {
-			case "text_link":
-				if strings.HasPrefix(e.URL, "https://") || strings.HasPrefix(e.URL, "http://") {
-					hiddenLink = true
-				}
-			case "blockquote", "expandable_blockquote":
-				quoted = true
+		text, links := NewTextMask(raw).Unquoted(0, entities)
+		if text == "" && strings.TrimSpace(raw) != "" {
+			// Keep fully quoted posts as counterevidence to a promotional channel.
+			text = "> " + raw
+		}
+		hiddenLink := false
+		for _, e := range links {
+			if e.Type == "text_link" && (strings.HasPrefix(e.URL, "https://") || strings.HasPrefix(e.URL, "http://")) {
+				hiddenLink = true
 			}
-		}
-		if quoted {
-			text = "> " + text
 		}
 		// Keep media-only posts: omitting them could make a personal music/photo
 		// channel with one sponsored post look like an advertising-only channel.
@@ -624,14 +621,9 @@ type chatFullInfo struct {
 	PersonalChat *chat  `json:"personal_chat"`
 }
 
-type postEntity struct {
-	Type string `json:"type"`
-	URL  string `json:"url"`
-}
-
 type message struct {
-	Entities        []postEntity `json:"entities"`
-	CaptionEntities []postEntity `json:"caption_entities"`
+	Entities        []MessageEntity `json:"entities"`
+	CaptionEntities []MessageEntity `json:"caption_entities"`
 	ImageAttachment
 	MessageID          int64             `json:"message_id"`
 	Text               string            `json:"text"`

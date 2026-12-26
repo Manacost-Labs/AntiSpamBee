@@ -6,63 +6,13 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"antispambee/internal/detection"
+	"antispambee/internal/telegramapi"
 )
 
-type messageEntity struct {
-	Type   string `json:"type"`
-	URL    string `json:"url"`
-	Offset int    `json:"offset"`
-	Length int    `json:"length"`
-}
-
-// Work in Telegram's UTF-16 coordinates until both the text and the
-// hidden link ranges have been filtered. A removed span cannot lend its
-// destination to a different sentence.
-type authoredUnits []uint16
-
-func (u authoredUnits) remove(start, length int) {
-	if start >= 0 && length > 0 && start <= len(u)-length {
-		clear(u[start : start+length])
-	}
-}
-
-func (u authoredUnits) visible() string {
-	return strings.ReplaceAll(string(utf16.Decode(u)), "\x00", " ")
-}
-
-func (u authoredUnits) links(entities []messageEntity) []messageEntity {
-	var kept []messageEntity
-	for _, e := range entities {
-		if (e.Type != "url" && e.Type != "text_link") || e.Offset < 0 || e.Length <= 0 || e.Offset > len(u)-e.Length {
-			continue
-		}
-		span := u[e.Offset : e.Offset+e.Length]
-		if !slices.Contains(span, uint16(0)) {
-			kept = append(kept, e)
-		}
-	}
-	return kept
-}
-
-// Markdown quotes end at the newline, with or without a space after >.
-// A command at the start of the first line is outside the quote.
-func (u authoredUnits) removeQuotedLines(start int) {
-	for i := start; i < len(u); {
-		end := i
-		for end < len(u) && u[end] != '\n' {
-			end++
-		}
-		for i < end && (u[i] == 0 || unicode.IsSpace(rune(u[i]))) {
-			i++
-		}
-		if i < end && u[i] == '>' {
-			u.remove(i, end-i)
-		}
-		i = end + 1
-	}
-}
+type messageEntity = telegramapi.MessageEntity
 
 func unitsLen(s string) int { return len(utf16.Encode([]rune(s))) }
 
@@ -80,34 +30,56 @@ var (
 	reportLabel  = regexp.MustCompile(`(?i)^[\s.!?…:—–,-]*(?:` + complaintWords + `)?[\s.!?…:—–,-]*$`)
 )
 
-// A report can include a copy and a comment in either order. Match the
-// actual reply before parsing quotes (a brand can itself be quoted).
-func (u authoredUnits) removeReportEvidence(original string) {
+// A copy can be surrounded by free-form comments. Match the intact
+// source before applying entity offsets. Neither a fragment of a word
+// nor the beginning of a longer offer is a complete copied message.
+func maskReportCopy(u telegramapi.TextMask, original string) bool {
+	text := u.Visible()
 	original = strings.TrimSpace(original)
-	text := u.visible()
 	if sameReportText(text, original) {
 		clear(u)
-		return
+		return true
 	}
-	if label := reportPrefix.FindString(text); label != "" {
-		u.remove(0, unitsLen(label))
-		u.removeQuotedLines(0)
-		text = u.visible()
-		if sameReportText(text, original) {
-			clear(u)
-			return
+	words := strings.Fields(original)
+	if len(words) < 2 {
+		return false
+	}
+	for i, word := range words {
+		words[i] = regexp.QuoteMeta(word)
+	}
+	pattern, err := regexp.Compile(`(?i)` + strings.Join(words, `[\s\p{Z}]+`))
+	if err != nil {
+		return false
+	}
+	copied := false
+	for _, match := range pattern.FindAllStringIndex(text, -1) {
+		before, after := text[:match[0]], text[match[1]:]
+		prev, _ := utf8.DecodeLastRuneInString(before)
+		if before != "" && (unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
+			continue
 		}
+		next, _ := utf8.DecodeRuneInString(after)
+		boundary := after == "" || strings.ContainsRune("\r\n.!?…»”’\"')]", next) ||
+			(len(words) > 2 && (unicode.IsSpace(next) || unicode.IsPunct(next))) ||
+			strings.HasPrefix(strings.TrimSpace(after), "(")
+		if !boundary && !reportLabel.MatchString(after) {
+			continue
+		}
+		u.Remove(unitsLen(before), unitsLen(text[match[0]:match[1]]))
+		copied = true
 	}
-	// Omit a pasted message in a longer explanation, but don't strip a
-	// product name from an unrelated invitation with the same opening.
-	if len(strings.Fields(original)) > 1 {
-		if i := strings.Index(text, original); i >= 0 {
-			after := text[i+len(original):]
-			if reportLabel.MatchString(after) || strings.HasPrefix(after, "\n") ||
-				strings.HasPrefix(after, " — ") || strings.HasPrefix(after, "»") || strings.HasPrefix(after, "\"") || strings.HasPrefix(after, "”") {
-				u.remove(unitsLen(text[:i]), unitsLen(original))
-				text = u.visible()
-			}
+	return copied
+}
+
+func maskReportEvidence(u telegramapi.TextMask, original string) bool {
+	copied := maskReportCopy(u, original)
+	text := u.Visible()
+	if label := reportPrefix.FindString(text); label != "" {
+		u.Remove(0, unitsLen(label))
+		text = u.Visible()
+		if sameReportText(text, strings.TrimSpace(original)) {
+			clear(u)
+			return true
 		}
 	}
 	// The complaint label need not come first. Preserve unquoted text both
@@ -116,15 +88,15 @@ func (u authoredUnits) removeReportEvidence(original string) {
 	for {
 		i := strings.IndexAny(text, "«“„‘\"'")
 		if i < 0 {
-			return
+			return copied
 		}
 		_, rest, ok := detection.SplitLeadingQuote(text[i:])
 		if !ok {
-			return
+			return copied
 		}
 		offset += unitsLen(text[:i])
 		length := unitsLen(text[i : len(text)-len(rest)])
-		u.remove(offset, length)
+		u.Remove(offset, length)
 		offset += length
 		text = rest
 	}
@@ -146,20 +118,14 @@ func authoredText(text, original string, entities []messageEntity) (string, []me
 		return text, entities
 	}
 
-	u := authoredUnits(utf16.Encode([]rune(text)))
-	for _, e := range entities {
-		if e.Type == "blockquote" || e.Type == "expandable_blockquote" {
-			u.remove(e.Offset, e.Length)
-		}
-	}
-	u.removeQuotedLines(commandEnd)
+	u := telegramapi.NewTextMask(text)
+	copied := false
 	if report {
-		u.remove(0, commandEnd)
-		u.removeReportEvidence(original)
+		u.Remove(0, commandEnd)
+		copied = maskReportEvidence(u, original)
 	}
-	remaining := strings.TrimSpace(u.visible())
-	links := u.links(entities)
-	if report && reportLabel.MatchString(remaining) && len(links) == 0 {
+	remaining, links := u.Unquoted(commandEnd, entities)
+	if report && len(links) == 0 && (reportLabel.MatchString(remaining) || (copied && reportComment(remaining))) {
 		return "", nil
 	}
 	// Preserve the review-only treatment of a standalone quotation. Mixed
@@ -169,3 +135,19 @@ func authoredText(text, original string, entities []messageEntity) (string, []me
 	}
 	return remaining, links
 }
+
+// A copied message with a request for moderator intervention is still a
+// complaint. Extra offers, prices and contact destinations go through the
+// normal processor independently, without using the copied source.
+func reportComment(text string) bool {
+	if len(extractURLs(text)) != 0 || strings.ContainsAny(text, "@₽$€") || strings.IndexFunc(text, unicode.IsDigit) >= 0 {
+		return false
+	}
+	if !moderationRequest.MatchString(text) {
+		return false
+	}
+	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
+	return signal.Score == nil || *signal.Score == 0
+}
+
+var moderationRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:спам|реклама|скам|забаньте|забанить|бан|удалите|удалить|проверьте|проверить|блокируйте|заблокируйте|мошенники?|жалоба|модераторы?|админы?)(?:[^\pL]|$)`)

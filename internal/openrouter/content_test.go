@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"antispambee/internal/detection"
+	"antispambee/internal/telegramapi"
 )
 
 func TestAnalyzeContentValidatesEvidenceOrigin(t *testing.T) {
@@ -293,5 +294,35 @@ func TestChannelLinkIsContextOnly(t *testing.T) {
 	}
 	if validContentEvidence(detection.SemanticProfileDetector, contentVerdict{Source: "channel_link_2", Evidence: "Подключайся к VPN"}, sources, nil) {
 		t.Error("mere hyperlink accepted as proof")
+	}
+}
+
+func TestChannelModelSeesOnlyUnquotedOffer(t *testing.T) {
+	const job = "Быстрая работёнка 5000 рублей в ЛС"
+	const vpn = "Бесплатный VPN, подключайся https://example.com"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getChat") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":42,"personal_chat":{"id":-100001}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":[{"text":"Чужие слова\n` + vpn + `","entities":[{"type":"blockquote","offset":0,"length":11}]},{"caption":"Чужие слова\n` + job + `","caption_entities":[{"type":"expandable_blockquote","offset":0,"length":11}]}]}`))
+	}))
+	defer server.Close()
+	client, err := telegramapi.NewClient(telegramapi.ClientConfig{Token: "test", BaseURL: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := client.FetchProfile(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := contentSources(detection.SemanticAdContent{Profile: p})
+	for key, offer := range map[string]string{"channel_post_1": vpn, "channel_post_2": job} {
+		valid := func(q string) bool {
+			return validContentEvidence(detection.SemanticProfileDetector, contentVerdict{Source: key, Evidence: q, Verdict: "advertising"}, sources, nil)
+		}
+		if !valid(offer) || valid("Чужие слова") {
+			t.Errorf("evidence attributed to wrong author: %s", key)
+		}
 	}
 }

@@ -98,8 +98,8 @@ func IsAdDiscussion(m MessageContent) bool {
 		return true
 	}
 	if vpnSpelling.MatchString(text) {
-		// A past purchase alone does not invite anyone to sign up.
-		if containsOfferToken(text, "купил", "купила", "купили", "оплатил", "оплатила", "покупал", "покупала") &&
+		// Personal use or a past purchase alone does not invite others to sign up.
+		if containsOfferToken(text, "купил", "купила", "купили", "оплатил", "оплатила", "покупал", "покупала", "пользуюсь", "пользуемся", "пользовался", "пользовалась", "использую") &&
 			!explicitVPNPitch(text) && !m.HasLink && !containsLikelyLink(raw) && !compactOfferContactPattern.MatchString(raw) &&
 			!containsAny(text, "в лс", "в лич", "в профиле", "в био") {
 			return true
