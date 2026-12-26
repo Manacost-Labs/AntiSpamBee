@@ -37,8 +37,8 @@ func (p *Processor) verifyAdvertisingAction(ctx context.Context, decision Decisi
 	shortOffer := false
 	primaryConfirmed := false
 	for _, signal := range input.Signals {
-		if signal.Detector == "message.commercial_promotion" && slices.Contains(signal.ReasonCodes, detection.ReasonShortSolicitation) {
-			shortOffer = true
+		if isShortPitch(signal) {
+			shortOffer = decision.AuthorizationReason == ReasonLikelyAdvertising
 			continue
 		}
 		if signal.Detector == detection.SemanticMessageDetector {
@@ -51,12 +51,8 @@ func (p *Processor) verifyAdvertisingAction(ctx context.Context, decision Decisi
 		}
 	}
 	localAction := p.decisions.Decide(check).AuthorizedAction
-	accepted := localAction == ActionDeleteMessage || localAction == ActionBanUser
-	// Retain the deletion on a new short-offer match. A ban based on
-	// these patterns needs both models to confirm the message itself.
-	if shortOffer && !accepted && !primaryConfirmed {
-		return decision, nil
-	}
+	localProof := localAction == ActionDeleteMessage || localAction == ActionBanUser
+	accepted := localProof
 	var confirmation []detection.Signal
 	if !accepted && content != nil {
 		expectedDetector := detection.SemanticMessageDetector
@@ -75,8 +71,14 @@ func (p *Processor) verifyAdvertisingAction(ctx context.Context, decision Decisi
 			confirmation[i].Detector += ".ban_confirmation"
 		}
 	}
-	if !accepted && shortOffer && !slices.ContainsFunc(check.Signals, clearMessageVerdict) {
-		return decision, confirmation
+	// A message verifier can veto a Jev fallback just as it can veto the
+	// primary model. Jev plus a short rule can delete but never authorize a ban.
+	if shortOffer && !localProof {
+		if slices.ContainsFunc(check.Signals, clearMessageVerdict) {
+			accepted = false
+		} else if !primaryConfirmed || !accepted {
+			return decision, confirmation
+		}
 	}
 	if !accepted {
 		decision.AuthorizedAction = ActionReview

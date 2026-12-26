@@ -119,10 +119,9 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		AuthorizedAction:    ActionAllow,
 		AuthorizationReason: ReasonBelowActionThreshold,
 	}
-	hasMessageEvidence := false
 	shortPitchSupported := false
 	hasAdvertisingChannelEvidence := false
-	var messageEvidence, channelEvidence, banEvidence *detection.Signal
+	var messageEvidence, shortEvidence, channelEvidence, banEvidence *detection.Signal
 	for _, signal := range input.Signals {
 		if signal.Status != detection.StatusAvailable || signal.Score == nil ||
 			signal.Confidence == nil {
@@ -150,11 +149,14 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		}
 		if (strings.HasPrefix(signal.Detector, "message.") || signal.Detector == "model.jev_advertising" || signal.Detector == detection.SemanticMessageDetector) &&
 			*signal.Score >= .90 && *signal.Confidence >= .90 && signal.EvidenceCoverage >= .50 {
-			hasMessageEvidence = true
-			if signal.Detector == detection.SemanticMessageDetector || signal.Detector == "model.jev_advertising" {
-				shortPitchSupported = true
+			if isShortPitch(signal) {
+				shortEvidence = preferEvidence(shortEvidence, signal)
+			} else {
+				if signal.Detector == detection.SemanticMessageDetector || signal.Detector == "model.jev_advertising" {
+					shortPitchSupported = true
+				}
+				messageEvidence = preferEvidence(messageEvidence, signal)
 			}
-			messageEvidence = preferEvidence(messageEvidence, signal)
 		}
 		if (signal.Detector == detection.AdvertisingChannelDetectorName || signal.Detector == detection.SemanticProfileDetector) &&
 			*signal.Score >= .90 && *signal.Confidence >= .90 && signal.EvidenceCoverage >= .50 &&
@@ -173,6 +175,11 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 				slices.Contains(signal.ReasonCodes, detection.ReasonConfirmedFraudChannel)) {
 			banEvidence = preferEvidence(banEvidence, signal)
 		}
+	}
+	// Resolve provisional matches only after seeing every signal. An unsupported
+	// pitch must not displace independent message or STRICT channel evidence.
+	if shortEvidence != nil && shortPitchSupported && !slices.ContainsFunc(input.Signals, clearMessageVerdict) {
+		messageEvidence = preferEvidence(messageEvidence, *shortEvidence)
 	}
 	// Confidence and coverage must come from evidence that can authorize this
 	// action. An unrelated profile signal must not suppress a confirmed offer.
@@ -237,7 +244,7 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		return decision
 	}
 	if input.Target.Kind == TargetMessage && input.AllowAdvertisingChannelDeletion &&
-		hasAdvertisingChannelEvidence && (!input.HasMessageContent || !hasMessageEvidence) {
+		hasAdvertisingChannelEvidence && (!input.HasMessageContent || messageEvidence == nil) {
 		decision.RecommendedAction = ActionDeleteMessage
 		decision.AuthorizedAction = ActionDeleteMessage
 		decision.AuthorizationReason = ReasonConfirmedAdvertisingChannel
@@ -246,19 +253,13 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		}
 		return decision
 	}
-	if input.Target.Kind != TargetMessage || !input.HasMessageContent || !hasMessageEvidence {
+	if input.Target.Kind != TargetMessage || !input.HasMessageContent || messageEvidence == nil {
 		decision.RecommendedAction = ActionReview
 		decision.AuthorizedAction = ActionReview
 		decision.AuthorizationReason = ReasonMessageEvidenceRequired
-		return decision
-	}
-	// Do not infer the speaker's intent from a short template alone. Missing,
-	// failed or uncertain analysis cannot distinguish a pitch from a report.
-	if slices.Contains(messageEvidence.ReasonCodes, detection.ReasonShortSolicitation) &&
-		(!shortPitchSupported || slices.ContainsFunc(input.Signals, clearMessageVerdict)) {
-		decision.RecommendedAction = ActionReview
-		decision.AuthorizedAction = ActionReview
-		decision.AuthorizationReason = ReasonAdvertisingNotConfirmed
+		if shortEvidence != nil && input.Target.Kind == TargetMessage && input.HasMessageContent {
+			decision.AuthorizationReason = ReasonAdvertisingNotConfirmed
+		}
 		return decision
 	}
 	decision.RecommendedAction = recommendedAction(decision.RiskScore, input.Target.Kind)
@@ -268,6 +269,10 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		decision.AuthorizationReason = ReasonNoActionableTarget
 	}
 	return decision
+}
+
+func isShortPitch(s detection.Signal) bool {
+	return s.Detector == "message.commercial_promotion" && slices.Contains(s.ReasonCodes, detection.ReasonShortSolicitation)
 }
 
 // A benign classification has no positive evidence passage. Distinguish it

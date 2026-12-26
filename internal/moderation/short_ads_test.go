@@ -2,11 +2,15 @@ package moderation
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"antispambee/internal/detection"
+	"antispambee/internal/openrouter"
 )
 
 func TestShortAdEnforcement(t *testing.T) {
@@ -313,6 +317,117 @@ func TestShortAdRequiresModelEvidence(t *testing.T) {
 				if got := NewDecisionEngine().Decide(in); got.AuthorizedAction != tc.want {
 					t.Fatalf("want %s, got %s", tc.want, got.AuthorizedAction)
 				}
+			}
+		})
+	}
+}
+
+func TestShortAdCaptionStillUsesOCR(t *testing.T) {
+	const pitch = "Нужен один человек на перевозку, 5200р на руки"
+	const warning = "Осторожно, мошенники! Не переходите по ссылке"
+	// The document is too large for the model. Only OCR can supply the warning.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		verdict := fmt.Sprintf(`{"message":{"verdict":"advertising","source":"caption","evidence":%q},"profile":{"verdict":"other","source":"","evidence":""}}`, pitch)
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "test", "choices": []any{map[string]any{
+			"finish_reason": "stop", "message": map[string]string{"content": verdict},
+		}}})
+	}))
+	defer server.Close()
+	client, err := openrouter.NewClient(openrouter.ClientConfig{APIKey: "test", BaseURL: server.URL, Model: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		ocrText string
+		want    ActionType
+	}{{warning, ActionReview}, {"", ActionBanUser}} {
+		store := &recordingStore{}
+		ocr := &imageTextExtractorStub{text: tc.ocrText}
+		images := &imageDownloaderStub{}
+		p, err := NewProcessor(store, &profileFetcherStub{}, detection.NewProfileDetector(),
+			WithImageTextExtractor(ocr), WithContentAnalyzer(client, images, -1001), WithAdvertisingAutoban(-1001, client))
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"caption":%q,"document":{"file_id":"large","file_size":5100000,"mime_type":"image/png"}}}`, pitch))
+		if err := p.Process(context.Background(), event); err != nil {
+			t.Fatal(err)
+		}
+		got := store.outcome
+		if ocr.calls != 1 || ocr.fileID != "large" || images.fileID != "" || got.Decision.AuthorizedAction != tc.want ||
+			hasAction(got, ActionDeleteMessage) != (tc.want == ActionBanUser) || hasAction(got, ActionBanUser) != (tc.want == ActionBanUser) {
+			t.Errorf("OCR calls=%d, image=%q, got %s (%d actions), want %s", ocr.calls, images.fileID, got.Decision.AuthorizedAction, len(got.Actions), tc.want)
+		}
+	}
+}
+
+func TestShortAdFallbackVerifierCanVetoButNotBan(t *testing.T) {
+	const pitch = "Нужен один человек на перевозку, 5200р на руки"
+	for _, confidence := range []float64{.60, .95} {
+		for _, tc := range []struct {
+			verdict detection.Signal
+			want    ActionType
+		}{
+			{availableSignal(detection.SemanticMessageDetector, 0, 1, 0), ActionReview},
+			{availableSignal(detection.SemanticMessageDetector, .96, .96, 1), ActionDeleteMessage},
+		} {
+			t.Run(fmt.Sprintf("%.2f/%s", confidence, tc.want), func(t *testing.T) {
+				store := &recordingStore{}
+				model := &contentAnalyzerStub{signal: detection.Signal{Detector: detection.SemanticMessageDetector, Status: detection.StatusError}}
+				fallback := &semanticAdStub{signal: availableSignal("model.jev_advertising", .96, confidence, .50)}
+				verify := &contentAnalyzerStub{signal: tc.verdict}
+				p, err := NewProcessor(store, &profileFetcherStub{}, detection.NewProfileDetector(),
+					WithContentAnalyzer(model, &imageDownloaderStub{}, -1001), WithSemanticAnalyzer(fallback), WithAdvertisingAutoban(-1001, verify),
+					WithModerationOperations(-1001, []byte("test"), campaignStoreStub{}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q}}`, pitch))
+				if err := p.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				got := store.outcome
+				if verify.input.Message.Text != pitch || got.Decision.AuthorizedAction != tc.want || got.QueueReview != (tc.want == ActionReview) ||
+					hasAction(got, ActionDeleteMessage) != (tc.want == ActionDeleteMessage) || hasAction(got, ActionBanUser) {
+					t.Fatalf("checked=%v, got %s, actions=%d, want %s", verify.input.Message.Text == pitch, got.Decision.AuthorizedAction, len(got.Actions), tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestShortAdDoesNotMaskIndependentChannel(t *testing.T) {
+	const offer = "Помогаем получить Официально Высшее и Среднее образование всего за 1-3 месяца! Подписывайся! https://example.com"
+	channel := &detection.PersonalChannel{Title: "Высшее и среднее образование 1-2 месяца", RecentPosts: []string{offer}}
+	for _, tc := range []struct {
+		mode   string
+		scoped bool
+		want   ActionType
+	}{
+		{"STRICT", false, ActionDeleteMessage},
+		{"STRICT", true, ActionBanUser},
+		{"STANDARD", true, ActionReview},
+	} {
+		t.Run(fmt.Sprintf("%s/scoped=%t", tc.mode, tc.scoped), func(t *testing.T) {
+			store := &recordingStore{}
+			model, verify := &contentAnalyzerStub{}, &contentAnalyzerStub{}
+			opts := []ProcessorOption{WithContentAnalyzer(model, &imageDownloaderStub{}, -1001),
+				WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: tc.mode, AutomaticActionsEnabled: true, AutobanEnabled: true}})}
+			if tc.scoped {
+				opts = append(opts, WithAdvertisingAutoban(-1001, verify))
+			}
+			p, err := NewProcessor(store, &profileFetcherStub{profile: detection.Profile{PersonalChannel: channel}}, detection.NewProfileDetector(), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := telegramEvent(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":"Нужен один человек на перевозку, 5200р на руки"}}`)
+			if err := p.Process(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			got := store.outcome
+			if got.Decision.AuthorizedAction != tc.want || hasAction(got, ActionDeleteMessage) != (tc.want != ActionReview) ||
+				hasAction(got, ActionBanUser) != (tc.want == ActionBanUser) || verify.input.Message.Text != "" || (model.input.Message.Text != "") != (tc.mode == "STANDARD") {
+				t.Fatalf("got %s, reason=%s actions=%d, want %s", got.Decision.AuthorizedAction, got.Decision.AuthorizationReason, len(got.Actions), tc.want)
 			}
 		})
 	}

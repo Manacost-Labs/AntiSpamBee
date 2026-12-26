@@ -224,7 +224,9 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	attachment := imageAttachment(event.Payload)
 	fileID := attachment.BestImageFileID(0)
 	var ocrFailureSignal *detection.Signal
-	if p.imageText != nil && signalScore(messageSignal) < 0.90 {
+	// A short caption is provisional. The attachment can contain a warning
+	// even when it exceeds the model's upload limit.
+	if p.imageText != nil && (signalScore(messageSignal) < 0.90 || isShortPitch(messageSignal)) {
 		if fileID != "" {
 			ocrText, err := p.imageText.ExtractText(ctx, fileID)
 			if err != nil {
