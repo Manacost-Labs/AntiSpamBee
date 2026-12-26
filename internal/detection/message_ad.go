@@ -24,6 +24,7 @@ const (
 
 // MessageContent is the Telegram message content available to text detectors.
 type MessageContent struct {
+	Structured    bool `json:",omitempty"`
 	Text          string
 	Caption       string
 	OCRText       string
@@ -89,6 +90,10 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 		score = .95
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation)
 		rules = append(rules, "MESSAGE_AD_SHORT_SOLICITATION")
+	}
+	// Text in a poll or keyboard may belong to separate choices.
+	if content.Structured && score >= .90 {
+		reasons = appendUnique(reasons, ReasonShortSolicitation)
 	}
 	confidence := 0.92
 	base.Status = StatusAvailable
@@ -401,4 +406,23 @@ func detectCommercialPromotion(combined string, hasLink bool, rulePrefix string)
 		rules = append(rules, rulePrefix+match.rule)
 	}
 	return score, reasons, rules
+}
+
+// MediaOffer is a local review hint. Speech recognition often spells out
+// currency and abbreviations. Never treat this interpretation as proof.
+func (d *MessageAdDetector) MediaOffer(value string) bool {
+	value = strings.NewReplacer("ви пи эн", "vpn", "вэ пэ эн", "впн", "ви пи н", "vpn").Replace(strings.ToLower(value))
+	content := MessageContent{Text: value}
+	if IsAdDiscussion(content) {
+		return false
+	}
+	signal := d.Analyze(content)
+	if signal.Score != nil && *signal.Score >= .90 {
+		return true
+	}
+	text := normalize(value)
+	return (containsAny(text, "работенк", "работа", "подработк", "ваканси", "заработ") &&
+		containsAny(text, "тысяч", "рублей", "оплата", "в день", "за смену") &&
+		containsAny(text, "пишите", "пиши", "в личку", "легкая", "быстрая", "в профиле", "подробности", "без вложений")) ||
+		(vpnSpelling.MatchString(text) && containsAny(text, "подключ", "скача", "установ", "бесплатн", "пробн") && containsAny(text, "ссылк", "в профиле", "рублей", "пишите", "в описании"))
 }

@@ -6,16 +6,40 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/service ./cmd/moderation-worker
 
+# Only the pinned Vosk shared library and Russian acoustic model are
+# needed at runtime. Both are distributed under Apache-2.0.
+FROM debian:12-slim AS speech
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) wheel="fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl"; \
+               digest="25e025093c4399d7278f543568ed8cc5460ac3a4bf48c23673ace1e25d26619f" ;; \
+        arm64) wheel="a4/23/3130a69fa0bf4f5566a52e415c18cd854bf561547bb6505666a6eb1bb625/vosk-0.3.45-py3-none-manylinux2014_aarch64.whl"; \
+               digest="54efb47dd890e544e9e20f0316413acec7f8680d04ec095c6140ab4e70262704" ;; \
+        *) exit 1 ;; \
+    esac; \
+    curl -fsS --retry 3 --max-time 120 "https://files.pythonhosted.org/packages/$wheel" -o vosk.whl; \
+    echo "$digest  vosk.whl" | sha256sum -c -; \
+    unzip -j vosk.whl 'vosk/libvosk.so' -d /opt/vosk; \
+    curl -fsS --retry 3 --max-time 120 https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -o ru.zip; \
+    echo '961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4  ru.zip' | sha256sum -c -; \
+    unzip -q ru.zip && mv vosk-model-small-ru-0.22 /opt/vosk/model; \
+    cp /usr/share/common-licenses/Apache-2.0 /opt/vosk/LICENSE
+
 FROM debian:12-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
+        ffmpeg poppler-utils util-linux python3 \
         tesseract-ocr \
         tesseract-ocr-eng \
         tesseract-ocr-rus \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=speech /opt/vosk /opt/vosk
+COPY docker/transcribe.py /opt/vosk/transcribe.py
+RUN head -c 32000 /dev/zero | env -i OPENBLAS_NUM_THREADS=1 prlimit --as=805306368 --cpu=6 -- /usr/bin/python3 -I -B /opt/vosk/transcribe.py
 COPY --from=build /out/service /service
 USER 65532:65532
 ENTRYPOINT ["/service"]

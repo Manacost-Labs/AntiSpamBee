@@ -2,7 +2,6 @@ package mediaocr
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,20 +50,7 @@ func New(downloader fileDownloader, config Config) (*Extractor, error) {
 	}
 	return newExtractor(downloader, config, func(ctx context.Context, inputPath, language string) ([]byte, error) {
 		// Source: https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html
-		command := exec.CommandContext(ctx, resolved, inputPath, "stdout", "-l", language, "--psm", "6")
-		output, err := command.Output()
-		if err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
-				stderr := strings.TrimSpace(string(exitErr.Stderr))
-				if len(stderr) > 500 {
-					stderr = stderr[:500]
-				}
-				return nil, fmt.Errorf("run Tesseract: %w: %s", err, stderr)
-			}
-			return nil, fmt.Errorf("run Tesseract: %w", err)
-		}
-		return output, nil
+		return decode(ctx, nil, maxOCRTextBytes, resolved, inputPath, "stdout", "-l", language, "--psm", "6")
 	})
 }
 
@@ -111,6 +97,10 @@ func (e *Extractor) ExtractText(ctx context.Context, fileID string) (string, err
 	if len(image) == 0 {
 		return "", fmt.Errorf("download image for OCR: empty file")
 	}
+	return e.readImage(ctx, image)
+}
+
+func (e *Extractor) readImage(ctx context.Context, image []byte) (string, error) {
 	temporary, err := os.CreateTemp("", "antispambee-ocr-*.img")
 	if err != nil {
 		return "", fmt.Errorf("create OCR temporary file: %w", err)
