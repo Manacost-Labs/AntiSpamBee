@@ -56,6 +56,9 @@ const rublePayment = largePayment + `\s*(?:₽|р|руб(?:лей|ля|ль)?)`
 const shortPay = `(?:` + rublePayment + `|[1-9][0-9]?\s*[кk])`
 const earningsPay = `(?:` + rublePayment + `|[1-9][0-9]\s*[кk])`
 
+const requirement = `(?:опыт(?: работы)?|стаж|вложения|документы|данные(?: (?:банковской )?карты)?|паспорт|номер телефона|навыки|права|залог|взнос|платеж|инвестиции|деньги|входной взнос|взносы|пароль|логин|депозит|реквизиты)`
+const requirementModifier = `(?:(?:даже|никакой|никакие|ваши|ваш|личные|персональные|первоначальные|банковские|предварительные|дополнительные|стартовые|предыдущий) ){0,3}`
+
 var (
 	invisibleSeparators = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\ufeff", "")
 	shortPayPattern     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + shortPay + `(?:$|[^\pL\pN])`)
@@ -64,6 +67,9 @@ var (
 	// abbreviated team rates or an explicit ruble denomination.
 	teamRate     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + rublePayment + `|(?:оплата|плачу|платим|заплачу|зарплата|ставка|выплата)[ :—-]+(?:от )?[1-9][0-9]?\s*[кk]) (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
 	negatedPitch = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|нужен|нужны|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
+	// Only exclude an explicitly optional requirement. A negation of
+	// the job itself must survive even in a post mentioning both.
+	optionalRequirement = regexp.MustCompile(`(?:^| )(?:(?:не нужен|не нужны) ` + requirementModifier + requirement + `|` + requirement + ` (?:не нужен|не нужны))(?: |$)`)
 	// Reports can put the source before or after the quoted text, with
 	// intervening words. Match receipt and reported speech as whole words
 	// so an invitation such as "напишите мне в ЛС" still counts as a pitch.
@@ -76,15 +82,19 @@ var (
 	teamPitch = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
 )
 
+func negatesOffer(text string) bool {
+	return negatedPitch.MatchString(text) && negatedPitch.MatchString(optionalRequirement.ReplaceAllString(text, " "))
+}
+
 func shortSolicitation(value string, hasLink bool) bool {
 	if len([]rune(value)) > 360 {
 		return false
 	}
-	text := normalize(value)
+	text := normalize(withoutSalesAssurances(value))
 	// Do not enforce a quoted pitch as if the person reporting it wrote it.
 	if strings.ContainsAny(value, "«“„‘\"") || strings.HasPrefix(strings.TrimSpace(value), ">") ||
 		compactOfferDiscussion(text) || IsPromotionWarning(value) ||
-		negatedPitch.MatchString(text) || reportedPitch.MatchString(text) ||
+		negatesOffer(text) || reportedPitch.MatchString(text) ||
 		containsOfferToken(text, "скам", "развод", "спам", "обман", "скамер", "скамеры", "реклама") ||
 		containsAny(text, "кому еще такое", "что делать", "что думаете", "такое сообщение", "такие сообщения",
 			"мошеннич", "мошенник", "разводят", "призовой фонд") {

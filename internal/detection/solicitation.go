@@ -10,10 +10,9 @@ import (
 // Require a transaction or direction to the advertiser in addition to the name.
 var (
 	// Keep punctuation after URLs, including a real trailing question.
-	linkQuery = regexp.MustCompile(`(?i)(?:https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}/?)[^\s?«»“”„‘’"]*\?[^\s?«»“”„‘’"]+`)
-	// A declarative assurance can be part of a pitch. Leave a question
-	// such as "это не развод?" intact for the warning checks below.
-	scamDenial     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:это\s+)?не\s+(?:скам|развод|обман|спам)(?:[.!…]+(?:\s|$)|\s*$)`)
+	linkQuery      = regexp.MustCompile(`(?i)(?:https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}/?)[^\s?«»“”„‘’"]*\?[^\s?«»“”„‘’"]+`)
+	scamDenial     = regexp.MustCompile(`(?i)(^|[^\pL])(?:это\s+)?не\s+(?:скам|развод|обман|спам)([^\pL\pN]|$)`)
+	scamQuestion   = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:скам|развод|обман|спам)[^.!…?\r\n]*\?`)
 	quickPayment   = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:[1-9][0-9]{0,2}[.,][0-9]{3} *(?:₽|р|руб(?:лей|ля|ль)?)|[1-9][0-9]? *тыс(?:яч[аи]?)?)(?:$|[^\pL\pN])`)
 	vpnPriceHandle = regexp.MustCompile(`(?i)(?:^|_)vpn_?[1-9][0-9]{1,4}(?:rub|rubles|r)(?:_|$)`)
 	vpnSpelling    = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
@@ -66,6 +65,16 @@ func questionsQuotedPitch(raw string) bool {
 	}
 }
 
+// A question about a possible scam protects its author. A question in
+// another sentence ("Интересны детали?") does not make a seller's
+// assurance a question. Remove only the denial from the discussion check.
+func withoutSalesAssurances(raw string) string {
+	if !scamDenial.MatchString(raw) || scamQuestion.MatchString(raw) {
+		return raw
+	}
+	return scamDenial.ReplaceAllString(raw, "$1 $2")
+}
+
 // IsAdDiscussion protects both local and semantic message evidence. An
 // independent advertising channel is assessed separately.
 func IsAdDiscussion(m MessageContent) bool {
@@ -77,7 +86,7 @@ func IsAdDiscussion(m MessageContent) bool {
 	if strings.Contains(raw, "?") {
 		raw = linkQuery.ReplaceAllString(raw, " ")
 	}
-	raw = scamDenial.ReplaceAllString(raw, " ")
+	raw = withoutSalesAssurances(raw)
 	text := normalize(raw)
 	if containsAny(text, "оформить заказ", "сделать заказ", "как заказать", "где заказать", "как оплатить заказ") &&
 		(containsOfferToken(text, "как", "где", "можно", "ли", "подскажите", "помогите", "получается", "почему") || strings.Contains(raw, "?")) {
@@ -86,7 +95,7 @@ func IsAdDiscussion(m MessageContent) bool {
 	if strings.Contains(raw, "?") && questionsQuotedPitch(raw) {
 		return true
 	}
-	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatedPitch.MatchString(text) ||
+	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatesOffer(text) ||
 		containsAny(text, "как пожаловаться", "пожалуйтесь", "типичный обман", "не покупайте", "это развод",
 			"это скам", "не ведитесь", "не нажимайте", "что за спам", "осторожно скам",
 			"кому еще такое", "кто еще получил", "кто то еще такое получил", "разбор мошен", "пример сообщения", "сообщение от незнакомца") ||

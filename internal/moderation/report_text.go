@@ -51,6 +51,7 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 	if err != nil {
 		return false
 	}
+	fullSource := len(words) > 2 || len(extractURLs(original)) > 0
 	copied := false
 	for _, match := range pattern.FindAllStringIndex(text, -1) {
 		before, after := text[:match[0]], text[match[1]:]
@@ -64,7 +65,7 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 		// A separate sentence still gets screened on its own.
 		separate := unicode.IsSpace(next) || unicode.IsPunct(next)
 		boundary := after == "" || strings.ContainsRune("\r\n.!?…»”’\"')]", next) ||
-			(separate && (len(words) > 2 || !continuesOffer(after))) ||
+			(separate && (fullSource || !continuesOffer(after))) ||
 			strings.HasPrefix(strings.TrimSpace(after), "(")
 		if !boundary && !reportLabel.MatchString(after) {
 			continue
@@ -75,16 +76,19 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 	return copied
 }
 
+// Evidence must come from the writer. A mention, a discussion of a link
+// or a reference to a private message is not a sales invitation. Keep a
+// short product prefix only when the writer adds terms or a call to action.
 func continuesOffer(after string) bool {
 	clause := strings.TrimLeft(after, " ,:;–—-\t")
 	if end := strings.IndexAny(clause, "\r\n!?…"); end >= 0 {
 		clause = clause[:end]
 	}
-	if request := moderationRequest.FindStringIndex(clause); request != nil {
-		return offerContinuation.MatchString(clause[:request[0]])
-	}
-	return strings.ContainsAny(clause, "@₽$€") || strings.IndexFunc(clause, unicode.IsDigit) >= 0 ||
-		len(extractURLs(clause)) > 0 || offerContinuation.MatchString(clause)
+	return reportPrice.MatchString(clause) || len(extractURLs(clause)) > 0 || callsForAction(clause)
+}
+
+func callsForAction(text string) bool {
+	return offerContinuation.MatchString(text) || directContact.MatchString(strings.Trim(text, " ,:;–—-\t.!?"))
 }
 
 func maskReportEvidence(u telegramapi.TextMask, original string) bool {
@@ -159,19 +163,15 @@ func reportComment(text string) bool {
 	if len(extractURLs(text)) != 0 {
 		return false
 	}
-	// A brief plain-language comment on a copied report need not use
-	// a prescribed moderation verb. Screen longer or multi-line tails.
-	if !moderationRequest.MatchString(text) && (strings.ContainsAny(text, "@\r\n") || len(strings.Fields(text)) > 8 || offerContinuation.MatchString(text)) {
-		return false
-	}
-	// A single addressed moderator may have digits in the username.
-	// Keep the original text for the offer check so a seller handle
-	// still completes a separate trade offer.
+	// One addressee can appear anywhere in a complaint, including a
+	// username containing digits. Evaluate the original remaining text
+	// below so it can still supply contact information to a separate ad.
 	plain := text
 	if loc := reportAddressee.FindStringIndex(text); loc != nil {
 		plain = text[:loc[0]] + " " + text[loc[1]:]
 	}
-	if strings.ContainsAny(plain, "@₽$€") || strings.IndexFunc(plain, unicode.IsDigit) >= 0 {
+	if strings.ContainsAny(plain, "@₽$€") || strings.IndexFunc(plain, unicode.IsDigit) >= 0 ||
+		callsForAction(text) {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
@@ -179,7 +179,8 @@ func reportComment(text string) bool {
 }
 
 var (
-	offerContinuation = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подключ|скача|установ|пиши|напиш|переход|закаж|вступ|покуп|подпис|забира|получи|ссылк|тариф|подробност|в (?:лс|лич|профил|био|директ)|по цен)`)
+	offerContinuation = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|забирай(?:те)?|получи(?:те)?|обращай(?:ся|тесь)|свяжи(?:сь|тесь)|по цене)(?:$|[^\pL])`)
+	directContact     = regexp.MustCompile(`(?i)(?:^(?:в лс|в личку|в директ)$|(?:^|[^\pL])(?:(?:на)?пиши(?:те)?(?:$|[ ,:]+(?:мне|в |@))|(?:ссылка|подробности) (?:в профиле|в био|в личке|в лс)))`)
+	reportPrice       = regexp.MustCompile(`(?i)(?:[₽$€]\s*\d|\d\s*(?:[₽$€]|руб(?:лей|ля|ль)?|р|[кk])(?:[^\pL\pN]|$))`)
 	reportAddressee   = regexp.MustCompile(`(?:^|[\s,.:;!?()—–-])@[a-zA-Z][a-zA-Z0-9_]{3,31}\b`)
-	moderationRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:спам|спамер[аы]?|реклама|скам|кикните|снесите|(?:за)?баньте|(?:за)?банить|бан|удалите|удалить|проверьте|проверить|блокируйте|заблокируйте|мошенники?|жалоба|модераторы?|админы?)(?:[^\pL]|$)`)
 )
