@@ -3,6 +3,7 @@ package moderation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"antispambee/internal/detection"
@@ -15,6 +16,9 @@ func TestShortAdEnforcement(t *testing.T) {
 		listed, remove     bool
 	}{
 		{text: pitch, remove: true},
+		{text: "Мне нужен один человек на перевозку, 5200р на руки, пишите в личку", remove: true},
+		{text: pitch + ", напишите мне в ЛС", remove: true},
+		{text: pitch + ", пишите в личные сообщения", remove: true},
 		{text: "Мне нужен один человек на перевозку, 5200р на руки", remove: true},
 		{text: "Мне не нужен один человек на перевозку, 5200р на руки"},
 		{text: "Ищу 2 человека с рейтингом 8к за час до начала турнира, пишите в лс"},
@@ -111,8 +115,9 @@ func TestShortAdBanNeedsIndependentConfirmation(t *testing.T) {
 			if err := p.Process(context.Background(), event); err != nil {
 				t.Fatal(err)
 			}
-			if !hasAction(s.outcome, ActionDeleteMessage) || hasAction(s.outcome, ActionBanUser) != tc.ban {
-				t.Fatalf("got %s, want delete with ban=%t", s.outcome.Decision.AuthorizedAction, tc.ban)
+			if hasAction(s.outcome, ActionDeleteMessage) != tc.primary || hasAction(s.outcome, ActionBanUser) != tc.ban ||
+				(!tc.primary && s.outcome.Decision.AuthorizedAction != ActionReview) {
+				t.Fatalf("got %s, want delete=%t ban=%t", s.outcome.Decision.AuthorizedAction, tc.primary, tc.ban)
 			}
 		})
 	}
@@ -198,52 +203,117 @@ func TestShortAdReportedSpeech(t *testing.T) {
 		ReasonCodes: []string{detection.ReasonOpenRouterFailed}}
 	for _, mode := range []string{"STANDARD", "STRICT"} {
 		for _, model := range []detection.Signal{uncertain, failed} {
-			for _, tc := range []struct {
-				text string
-				want ActionType
-			}{
-				{"Пришло в личку: " + pitch + ". Что делать?", ActionReview},
-				{"В личку пришло: " + pitch + ". Что делать?", ActionReview},
-				{"Мне в личку прислали: " + pitch + ". Кто ещё получил?", ActionReview},
-				{"В ЛС написали: " + pitch + ". Кто ещё получил?", ActionReview},
-				{"В ЛС написали: " + pitch, ActionReview},
-				{"В личку мне вчера такое прислали: " + pitch, ActionReview},
-				{"Получила сегодня в личных сообщениях: " + pitch, ActionReview},
-				{pitch + ". Это мне в чат переслали", ActionReview},
-				{"Мне в личке пишут: " + pitch, ActionReview},
-				{"Мне в личку пишет какой-то бот: " + pitch, ActionReview},
-				{"Вот что предложили в ЛС: " + pitch, ActionReview},
-				{"Вчера в чате увидел: " + pitch, ActionReview},
-				{"Сообщение от незнакомца: " + pitch, ActionReview},
-				{"> " + pitch + "\nКто это?", ActionReview},
-				{"‘" + pitch + "’ — это нормально?", ActionReview},
-				{pitch + ". Кому ещё приходило?", ActionReview},
-				{"Мне нужен один человек на перевозку, 5200р на руки, пишите в личку", ActionDeleteMessage},
-				{pitch + ", напишите мне в ЛС", ActionDeleteMessage},
+			for _, text := range []string{
+				"Мне в личку пришла такая реклама: " + pitch,
+				"В ЛС приходят такие сообщения: " + pitch,
+				"Кому-нибудь ещё в личку прилетала такая реклама? " + pitch,
+				"В ЛС пришли два одинаковых сообщения: " + pitch,
+				"Пришло в личку: " + pitch + ". Что делать?",
+				"В личку пришло: " + pitch + ". Что делать?",
+				"Мне в личку прислали: " + pitch + ". Кто ещё получил?",
+				"В ЛС написали: " + pitch + ". Кто ещё получил?",
+				"В ЛС написали: " + pitch,
+				"В личку мне вчера такое прислали: " + pitch,
+				"Получила сегодня в личных сообщениях: " + pitch,
+				pitch + ". Это мне в чат переслали",
+				"Мне в личке пишут: " + pitch,
+				"Мне в личку пишет какой-то бот: " + pitch,
+				"Вот что предложили в ЛС: " + pitch,
+				"Вчера в чате увидел: " + pitch,
+				"Сообщение от незнакомца: " + pitch,
+				"> " + pitch + "\nКто это?",
+				"‘" + pitch + "’ — это нормально?",
+				pitch + ". Кому ещё приходило?",
 			} {
-				t.Run(mode+"/"+string(model.Status)+"/"+tc.text, func(t *testing.T) {
+				t.Run(mode+"/"+string(model.Status)+"/"+text, func(t *testing.T) {
 					s := &recordingStore{}
 					p, err := NewProcessor(s, &profileFetcherStub{memberStatus: "member"}, detection.NewProfileDetector(),
 						WithContentAnalyzer(&contentAnalyzerStub{signal: model}, &imageDownloaderStub{}, -1001),
+						WithSemanticAnalyzer(&semanticAdStub{signal: detection.Signal{Detector: "model.jev_advertising", Status: detection.StatusError}}),
 						WithModerationOperations(-1001, []byte("test"), campaignStoreStub{}),
 						WithAdvertisingAutoban(-1001, &contentAnalyzerStub{}),
 						WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: mode, AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
 					if err != nil {
 						t.Fatal(err)
 					}
-					event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q}}`, tc.text))
+					event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q}}`, text))
 					if err := p.Process(context.Background(), event); err != nil {
 						t.Fatal(err)
 					}
 					got := s.outcome
 					// Provider errors have a separate outage alert instead of per-message cards.
-					wantCard := tc.want == ActionReview && model.Status == detection.StatusAvailable
-					if got.Decision.AuthorizedAction != tc.want || got.QueueReview != wantCard ||
-						hasAction(got, ActionDeleteMessage) != (tc.want == ActionDeleteMessage) || hasAction(got, ActionBanUser) {
-						t.Fatalf("want %s, got %s (card=%v, actions=%d)", tc.want, got.Decision.AuthorizedAction, got.QueueReview, len(got.Actions))
+					wantCard := model.Status == detection.StatusAvailable
+					if got.Decision.AuthorizedAction != ActionReview || got.QueueReview != wantCard || len(got.Actions) != 0 {
+						t.Fatalf("want review, got %s (card=%v, actions=%d)", got.Decision.AuthorizedAction, got.QueueReview, len(got.Actions))
 					}
+					assertNoShortPitch(t, got)
 				})
 			}
 		}
+	}
+}
+
+func assertNoShortPitch(t *testing.T, got Outcome) {
+	t.Helper()
+	for _, signal := range got.Signals {
+		if slices.Contains(signal.ReasonCodes, detection.ReasonShortSolicitation) {
+			t.Fatal("quoted or reported text counted as an original pitch")
+		}
+	}
+}
+
+func TestShortAdBareBlockquote(t *testing.T) {
+	for _, body := range []string{
+		`"text":"Нужен один человек на перевозку, 5200р на руки","entities":[{"type":"blockquote","offset":0,"length":45}]`,
+		`"caption":"Нужен один человек на перевозку, 5200р на руки","caption_entities":[{"type":"expandable_blockquote","offset":0,"length":45}]`,
+	} {
+		s := &recordingStore{}
+		uncertain := availableSignal(detection.SemanticMessageDetector, .90, .50, 0)
+		p, err := NewProcessor(s, &profileFetcherStub{memberStatus: "member"}, detection.NewProfileDetector(),
+			WithContentAnalyzer(&contentAnalyzerStub{signal: uncertain}, &imageDownloaderStub{}, -1001))
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := telegramEvent(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},` + body + `}}`)
+		if err := p.Process(context.Background(), event); err != nil {
+			t.Fatal(err)
+		}
+		assertNoShortPitch(t, s.outcome)
+		if got := s.outcome; got.Decision.AuthorizedAction != ActionReview || len(got.Actions) != 0 {
+			t.Fatalf("expected a review for %s, got %s", body, got.Decision.AuthorizedAction)
+		}
+	}
+}
+
+func TestShortAdRequiresModelEvidence(t *testing.T) {
+	const jev = "model.jev_advertising"
+	for _, tc := range []struct {
+		name  string
+		model detection.Signal
+		want  ActionType
+	}{
+		{"uncertain", availableSignal(detection.SemanticMessageDetector, .90, .50, 0), ActionReview},
+		{"unavailable", detection.Signal{Detector: detection.SemanticMessageDetector, Status: detection.StatusError}, ActionReview},
+		{"profile", availableSignal(detection.SemanticProfileDetector, .96, .96, 1), ActionReview},
+		{"weak evidence", availableSignal(jev, .99, .98, 0), ActionReview},
+		{"low risk", availableSignal(jev, .89, .95, .5), ActionReview},
+		{"below corroboration risk", availableSignal(jev, .949, .89, .5), ActionReview},
+		{"below evidence threshold", availableSignal(jev, .96, .89, .49), ActionReview},
+		{"uncertain category", availableSignal(jev, .96, .59, .5), ActionReview},
+		{"strong support", availableSignal(jev, .95, .60, .5), ActionDeleteMessage},
+		{"verified", availableSignal(detection.SemanticMessageDetector, .96, .96, 1), ActionDeleteMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			short := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: "Нужен один человек на перевозку, 5200р на руки"})
+			if !slices.Contains(short.ReasonCodes, detection.ReasonShortSolicitation) {
+				t.Fatal("expected a short pitch")
+			}
+			for _, signals := range [][]detection.Signal{{short, tc.model}, {tc.model, short}} {
+				in := DecisionInput{Target: ActionTarget{Kind: TargetMessage}, HasMessageContent: true, Signals: signals}
+				if got := NewDecisionEngine().Decide(in); got.AuthorizedAction != tc.want {
+					t.Fatalf("want %s, got %s", tc.want, got.AuthorizedAction)
+				}
+			}
+		})
 	}
 }

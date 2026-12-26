@@ -120,6 +120,7 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		AuthorizationReason: ReasonBelowActionThreshold,
 	}
 	hasMessageEvidence := false
+	shortPitchSupported := false
 	hasAdvertisingChannelEvidence := false
 	var messageEvidence, channelEvidence, banEvidence *detection.Signal
 	for _, signal := range input.Signals {
@@ -129,6 +130,13 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		}
 		if !unitInterval(*signal.Score) || !unitInterval(*signal.Confidence) || !unitInterval(signal.EvidenceCoverage) {
 			continue
+		}
+		// Jev reports the probability of advertising separately from its
+		// confidence in the category. A high risk with a verified passage can
+		// corroborate a local pitch even when the exact category is less certain.
+		if signal.Detector == "model.jev_advertising" && *signal.Score >= .95 &&
+			*signal.Confidence >= .60 && signal.EvidenceCoverage >= .50 {
+			shortPitchSupported = true
 		}
 		isModel := strings.HasPrefix(signal.Detector, "model.")
 		candidateScore := *signal.Score
@@ -143,6 +151,9 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		if (strings.HasPrefix(signal.Detector, "message.") || signal.Detector == "model.jev_advertising" || signal.Detector == detection.SemanticMessageDetector) &&
 			*signal.Score >= .90 && *signal.Confidence >= .90 && signal.EvidenceCoverage >= .50 {
 			hasMessageEvidence = true
+			if signal.Detector == detection.SemanticMessageDetector || signal.Detector == "model.jev_advertising" {
+				shortPitchSupported = true
+			}
 			messageEvidence = preferEvidence(messageEvidence, signal)
 		}
 		if (signal.Detector == detection.AdvertisingChannelDetectorName || signal.Detector == detection.SemanticProfileDetector) &&
@@ -241,10 +252,10 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		decision.AuthorizationReason = ReasonMessageEvidenceRequired
 		return decision
 	}
-	// A short pitch can have an innocent meaning. A clear contrary verdict
-	// on this message warrants review even if the local rule clears the threshold.
+	// Do not infer the speaker's intent from a short template alone. Missing,
+	// failed or uncertain analysis cannot distinguish a pitch from a report.
 	if slices.Contains(messageEvidence.ReasonCodes, detection.ReasonShortSolicitation) &&
-		slices.ContainsFunc(input.Signals, clearMessageVerdict) {
+		(!shortPitchSupported || slices.ContainsFunc(input.Signals, clearMessageVerdict)) {
 		decision.RecommendedAction = ActionReview
 		decision.AuthorizedAction = ActionReview
 		decision.AuthorizationReason = ReasonAdvertisingNotConfirmed

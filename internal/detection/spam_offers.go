@@ -48,8 +48,8 @@ func isEducationDocumentOffer(numberText, text string, hasLink bool) bool {
 		(containsAny(text, "без обучения", "без учебы") || expeditedEducation.MatchString(numberText))
 }
 
-// Short pitches are sufficient to delete the current message. They never
-// independently justify an account ban or a decision about a profile.
+// Short pitches require corroboration from a model of the same message.
+// They never independently justify an account ban or a profile decision.
 const ReasonShortSolicitation = "SHORT_SOLICITATION"
 
 const rublePayment = largePayment + `\s*(?:₽|р|руб(?:лей|ля|ль)?)`
@@ -68,7 +68,8 @@ var (
 	// intervening words. Match receipt and reported speech as whole words
 	// so an invitation such as "напишите мне в ЛС" still counts as a pitch.
 	reportedPitch = regexp.MustCompile(`(?:^| )(?:` +
-		`пришло|приходило|приходит|прилетело|прилетает|поступило|получ(?:ил|ила|или|ал|ала|али)|` +
+		`пришел|пришл[аои]|(?:приходи|прилете|прилета|поступи|получи|получа)л[аои]?|` +
+		`приход(?:ит|ят)|прилета(?:ет|ют)|поступа(?:ет|ют)|` +
 		`(?:присла|пересла|скину|отправи|кину|написа|писа|предложи|увиде)л(?:а|и)?|` +
 		`пишет|пишут|присылают|рассылают|скидывают|предлагают|сообщение от` +
 		`)(?:$| )`)
@@ -84,8 +85,8 @@ func shortSolicitation(value string, hasLink bool) bool {
 	if strings.ContainsAny(value, "«“„‘\"") || strings.HasPrefix(strings.TrimSpace(value), ">") ||
 		compactOfferDiscussion(text) || IsPromotionWarning(value) ||
 		negatedPitch.MatchString(text) || reportedPitch.MatchString(text) ||
-		containsOfferToken(text, "скам", "развод", "спам", "обман", "скамер", "скамеры") ||
-		containsAny(text, "кому еще такое", "что делать", "что думаете", "опять реклама", "снова реклама",
+		containsOfferToken(text, "скам", "развод", "спам", "обман", "скамер", "скамеры", "реклама") ||
+		containsAny(text, "кому еще такое", "что делать", "что думаете", "такое сообщение", "такие сообщения",
 			"мошеннич", "мошенник", "разводят", "призовой фонд") {
 		return false
 	}
