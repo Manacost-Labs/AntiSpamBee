@@ -289,10 +289,9 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 		Type string `json:"type"`
 	}
 	type reply struct {
-		Text      string `json:"text"`
-		Caption   string `json:"caption"`
-		MessageID int64  `json:"message_id"`
-		From      *user  `json:"from"`
+		reportOrigin
+		MessageID int64 `json:"message_id"`
+		From      *user `json:"from"`
 	}
 	var update struct {
 		Message *struct {
@@ -331,11 +330,11 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 		return parsedCommand{}, false
 	}
 	if name == "report" && len(fields) > 1 {
-		var original string
+		var original reportOrigin
 		if reply := update.Message.ReplyToMessage; reply != nil {
-			original = reply.Text + " " + reply.Caption
+			original = reply.reportOrigin
 		}
-		if remaining, _ := authoredText(update.Message.Text, original, update.Message.Entities); remaining == "" {
+		if remaining, _, _ := authoredContent(update.Message.Text, original, update.Message.Entities); remaining == "" {
 			fields = fields[:1]
 		}
 	}

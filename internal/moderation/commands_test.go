@@ -646,6 +646,11 @@ func TestReportQuoteExtentThroughProcessor(t *testing.T) {
 	}
 }
 
+func authoredText(text, original string, entities []messageEntity) (string, []messageEntity) {
+	remaining, links, _ := authoredContent(text, reportOrigin{Text: original}, entities)
+	return remaining, links
+}
+
 func TestReportRetainsOnlyUnquotedLinks(t *testing.T) {
 	text := "/report 👋 VPN\nтекст\nещё"
 	entities := []messageEntity{
@@ -719,6 +724,22 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 		{"trade admin response", "/report Продажа аккаунтов в группе, @admin. Напишите, когда забаните!", "[]", false, true, false},
 		{"trade evidence reply", "/report Продажа аккаунтов в группе, @admin. Напишите мне в ЛС, покажу переписку!", "[]", false, true, false},
 		{"loss report back", "/report У него в ЛС подработка за 5000 рублей. Напишите в ЛС, расскажу.", "[]", false, true, false},
+		{"loss contact purposes", "/report У него в ЛС подработка за 5000 рублей, обращайтесь ко мне за деталями. Он выманил деньги. Удалите его!", "[]", false, true, false},
+		{"trade report details", "/report Там продажа аккаунтов за 5000 рублей в ЛС, свяжитесь со мной, расскажу. Удалите его!", "[]", false, true, false},
+		{"loss sharing", "/report У него в ЛС подработка за 5000 рублей, обращайтесь ко мне за скринами. Он выманил деньги. Удалите его!", "[]", false, true, false},
+		{"loss reach out", "/report У него в ЛС подработка за 5000 рублей, свяжитесь со мной за перепиской. Удалите его!", "[]", false, true, false},
+		{"trade sharing", "/report Продажа аккаунтов в группе, @admin, обращайтесь ко мне за скринами. Удалите его!", "[]", false, true, false},
+		{"trade third party", "/report Продажа аккаунтов за 5000 рублей, пишите @other_user за скриншотами. Удалите его!", "[]", false, true, false},
+		{"trade sharing then ad", "/report Продажа аккаунтов в группе, @admin, обращайтесь ко мне за скринами. Удалите его! " + ad, "[]", false, false, true},
+		{"excerpt", "/report Это спам: " + ad + ". Удалите его!", "[]", false, true, false},
+		{"excerpt foreign", "/report@AnotherBot Это спам: " + ad + ". Удалите его!", "[]", false, false, false},
+		{"excerpt comma", "/report Это спам: " + ad + ", удалите его пожалуйста!", "[]", false, true, false},
+		{"excerpt request before", "/report @admin, забань его за это: " + ad, "[]", false, true, false},
+		{"excerpt ellipsis", "/report " + ad + "… Удалите его!", "[]", false, true, false},
+		{"excerpt facepalm", "/report " + ad + "🤦 Удалите его!", "[]", false, true, false},
+		{"excerpt request after", "/report " + ad + " — @admin он мошенник!", "[]", false, true, false},
+		{"excerpt leading plea", "/report Удалите его! " + ad, "[]", false, true, false},
+		{"excerpt new ad", "/report Это спам: " + ad + ". Удалите его! Подключи бесплатный VPN https://example.com", "[]", false, false, true},
 		{"loss screenshot", "/report У него в ЛС подработка за 5000 рублей, сделаю скриншот. Он выманил деньги. Удалите его!", "[]", false, true, false},
 		{"loss screenshot foreign", "/report@AnotherBot У него в ЛС подработка за 5000 рублей, сделаю скриншот. Он выманил деньги. Удалите его!", "[]", false, false, false},
 		{"trade screenshot verb", "/report Продажа аккаунтов в группе, @admin, сделаю скриншот. Удалите его!", "[]", false, true, false},
@@ -795,6 +816,9 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 					if tc.name == "copy with markup" {
 						original = ">Привет\n" + ad
 					}
+					if strings.HasPrefix(tc.name, "excerpt") {
+						original = "Всем привет!\n" + ad
+					}
 					if strings.HasPrefix(tc.name, "loss ") {
 						original = job
 					}
@@ -841,6 +865,38 @@ func TestPartialQuoteDoesNotLendItsLinkToTheAuthor(t *testing.T) {
 	got := messageContent([]byte(`{"message":{"text":"👋 VPN\nтекст\nещё","entities":[{"type":"expandable_blockquote","offset":0,"length":6},{"type":"text_link","offset":3,"length":3,"url":"https://first.example"},{"type":"text_link","offset":7,"length":5,"url":"https://middle.example"},{"type":"blockquote","offset":13,"length":3},{"type":"text_link","offset":13,"length":3,"url":"https://last.example"}]}}`))
 	if got.HasBlockquote || got.Text != "текст" || len(got.URLs) != 1 || got.URLs[0] != "https://middle.example" {
 		t.Fatalf("unexpected link attribution %+v", got)
+	}
+}
+
+func TestReportSentenceDestinations(t *testing.T) {
+	const pitch = "Бесплатный VPN, подключайся "
+	const source = pitch + "https://example.com"
+	for _, original := range []string{source, "Здравствуйте!\n" + source, "👋 Всем привет. " + source + "! Ждём вас."} {
+		for _, suffix := range []string{"", "/deal", "?ref=123", "#offer", ".shop", ":8080", "/?id=1"} {
+			body := "/report Это спам: " + source + suffix + ". Удалите его!"
+			event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, body, original))
+			_, report := parseCommand(event.Payload)
+			got := messageContent(event.Payload)
+			if report != (suffix == "") || (report && (got.HasLink || strings.TrimSpace(got.Text) != "")) ||
+				(!report && (!strings.Contains(got.Text, source+suffix) || !got.HasLink)) {
+				t.Errorf("source %q suffix %q report=%t retained %q", original, suffix, report, got.Text)
+			}
+		}
+	}
+}
+
+func TestReportHiddenDestination(t *testing.T) {
+	const pitch = "Бесплатный VPN, подключайтесь здесь"
+	const intro = "Всем привет!\n"
+	const header = "/report Это спам: "
+	const oldURL = "https://example.com/old"
+	for _, target := range []string{oldURL, "https://example.com/new"} {
+		event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q,"entities":[{"type":"text_link","url":%q,"offset":%d,"length":5}],"reply_to_message":{"message_id":6,"from":{"id":19},"caption":%q,"caption_entities":[{"type":"text_link","url":%q,"offset":%d,"length":5}]}}}`, header+pitch+". Удалите его!", target, unitsLen(header+pitch)-5, intro+pitch, oldURL, unitsLen(intro+pitch)-5))
+		_, report := parseCommand(event.Payload)
+		got := messageContent(event.Payload)
+		if report != (target == oldURL) || (report && got.HasLink) || (!report && (!strings.Contains(got.Text, pitch) || len(got.URLs) != 1 || got.URLs[0] != target)) {
+			t.Errorf("target %s, report=%t, content=%+v", target, report, got)
+		}
 	}
 }
 
@@ -984,6 +1040,17 @@ func TestIndependentPromotionAfterShortCopy(t *testing.T) {
 		{"Привет", "Он выманил 5000 рублей в ЛС, а у меня есть подработка от 6500 рублей в день, пишите в лс"},
 		{"Привет", "Он выманил деньги в ЛС, подключайтесь к бесплатному VPN https://example.com"},
 		{"Привет", "Удалите его! Нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Интересны детали?"},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день https://example.com"},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, писать в ЛС"},
+		{"Привет", "Удалите его! Быстрый VPN, работают все соцсети https://example.com"},
+		{"Привет", "Все скрины у меня, а я продаю аккаунты за 6500 рублей в ЛС"},
+		{"Привет", "Скриншот прилагаю; Подключись к бесплатному VPN https://example.com"},
+		{"Привет", "Скриншот прилагаю, подключись к бесплатному VPN https://example.com"},
+		{"Всем привет! Подключись к бесплатному VPN", "Подключись к бесплатному VPN https://example.com"},
+		{"Подключись к бесплатному VPN", "Подключись к бесплатному VPN https://example.com"},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день"},
+		{"Привет", "Удалите его! Подработка от 6500 рублей в день, писать в ЛС"},
+		{"Привет", "Удалите его! Займ без отказа за 5 минут https://example.com"},
 		{"Привет", "Удалите его! Подработка от 6500 рублей в день, напишите в ЛС."},
 		{"Привет", "Удалите его! Нужны люди для доставки заказов\nОплата 13 000 рублей за смену\nМожно без опыта\nНачать можно уже сегодня"},
 		{"Привет", "Удалите его! Приветствую, нужно будет помочь забрать вещи со съемной квартиры, каждому получится 6000"},

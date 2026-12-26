@@ -820,11 +820,8 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 		Caption         string          `json:"caption"`
 		Entities        []messageEntity `json:"entities"`
 		CaptionEntities []messageEntity `json:"caption_entities"`
-		Reply           struct {
-			Text    string `json:"text"`
-			Caption string `json:"caption"`
-		} `json:"reply_to_message"`
-		Poll *struct {
+		Reply           reportOrigin    `json:"reply_to_message"`
+		Poll            *struct {
 			Question string `json:"question"`
 			Options  []struct {
 				Text string `json:"text"`
@@ -862,9 +859,8 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 		if candidate == nil {
 			continue
 		}
-		original := strings.TrimSpace(candidate.Reply.Text + " " + candidate.Reply.Caption)
-		remaining, entities, sharedText := authoredContent(candidate.Text, original, candidate.Entities)
-		caption, captionEntities, sharedCaption := authoredContent(candidate.Caption, original, candidate.CaptionEntities)
+		remaining, entities, sharedText := authoredContent(candidate.Text, candidate.Reply, candidate.Entities)
+		caption, captionEntities, sharedCaption := authoredContent(candidate.Caption, candidate.Reply, candidate.CaptionEntities)
 		content := detection.MessageContent{
 			Text:               remaining,
 			Caption:            caption,

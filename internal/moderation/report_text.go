@@ -22,9 +22,33 @@ func reportSource(value string) string {
 	return strings.TrimRight(strings.Join(strings.Fields(value), " "), " .!?…,;:—–。！？")
 }
 
-func sameReportText(text, original string) bool {
-	source := reportSource(original)
-	return source != "" && strings.EqualFold(reportSource(text), source)
+// Keep the quoted message's destinations alongside its visible text.
+// A text_link can change without altering a single displayed character.
+type reportOrigin struct {
+	Text            string          `json:"text"`
+	Caption         string          `json:"caption"`
+	Entities        []messageEntity `json:"entities"`
+	CaptionEntities []messageEntity `json:"caption_entities"`
+}
+
+func (src reportOrigin) newLinks(entities []messageEntity) []messageEntity {
+	var added []messageEntity
+	for _, e := range entities {
+		if e.Type != "text_link" || e.URL == "" {
+			continue
+		}
+		matches := func(old messageEntity) bool { return old.Type == e.Type && old.URL == e.URL }
+		if !slices.ContainsFunc(src.Entities, matches) && !slices.ContainsFunc(src.CaptionEntities, matches) {
+			added = append(added, e)
+		}
+	}
+	return added
+}
+
+func overlapsLink(entities []messageEntity, start, end int) bool {
+	return slices.ContainsFunc(entities, func(e messageEntity) bool {
+		return e.Offset >= 0 && e.Length > 0 && e.Offset < end && e.Length > start-e.Offset
+	})
 }
 
 const complaintWords = `(?:(?:это|опять|снова|тут|здесь|вот|явно)\s+)*(?:спам|скам|реклама|мошенничество|мошенник(?:и)?|spam|scam)`
@@ -34,29 +58,63 @@ var (
 	reportLabel  = regexp.MustCompile(`(?i)^[\s.!?…:—–,-]*(?:` + complaintWords + `)?[\s.!?…:—–,-]*$`)
 )
 
+// Scheme and host are case insensitive. Paths and referral codes are not.
+func sameDestinations(a, b []string) bool {
+	return slices.EqualFunc(a, b, func(x, y string) bool {
+		suffix := func(s string) int {
+			start := 0
+			if scheme, _, ok := strings.Cut(s, "://"); ok {
+				start = len(scheme) + 3
+			}
+			if i := strings.IndexAny(s[start:], "/?#"); i >= 0 {
+				return start + i
+			}
+			return len(s)
+		}
+		i, j := suffix(x), suffix(y)
+		return strings.EqualFold(x[:i], y[:j]) && x[i:] == y[j:]
+	})
+}
+
 // A copy can be surrounded by free-form comments. Match the intact
 // source before applying entity offsets. Neither a fragment of a word
 // nor the beginning of a longer offer is a complete copied message.
 // Return true for a product prefix shared with an ambiguous new offer.
-func maskReportCopy(u telegramapi.TextMask, original string) bool {
+func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) bool {
 	text := u.Visible()
-	original = reportSource(original)
-	if sameReportText(text, original) {
+	original := reportSource(raw)
+	if original == "" {
+		return false
+	}
+	if len(added) == 0 && strings.EqualFold(reportSource(text), original) && sameDestinations(extractURLs(text), extractURLs(original)) {
 		clear(u)
 		return false
 	}
-	words := strings.Fields(original)
-	if len(words) == 0 {
-		return false
+	// Match the entire post first, then any intact sentence. A report
+	// may omit a greeting or signature, or add a request after a comma.
+	copies := make(map[string]string)
+	var alternatives []string
+	add := func(part string) {
+		part = reportSource(part)
+		key := strings.ToLower(part)
+		words := strings.Fields(part)
+		if part == "" || copies[key] != "" || (part != original && len(words) < 2 && !messageURLPattern.MatchString(part)) {
+			return
+		}
+		copies[key] = part
+		for i, word := range words {
+			words[i] = regexp.QuoteMeta(word)
+		}
+		alternatives = append(alternatives, strings.Join(words, `[\s\p{Z}]+`))
 	}
-	for i, word := range words {
-		words[i] = regexp.QuoteMeta(word)
+	add(original)
+	for _, part := range sentenceEnd.Split(raw, -1) {
+		add(part)
 	}
-	pattern, err := regexp.Compile(`(?i)` + strings.Join(words, `[\s\p{Z}]+`))
+	pattern, err := regexp.Compile(`(?i)` + strings.Join(alternatives, "|"))
 	if err != nil {
 		return false
 	}
-	fullSource := len(words) > 2 || len(extractURLs(original)) > 0
 	var sharedPrefix bool
 	for _, match := range pattern.FindAllStringIndex(text, -1) {
 		before, after := text[:match[0]], text[match[1]:]
@@ -71,16 +129,41 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 		if unicode.IsLetter(next) || unicode.IsDigit(next) {
 			continue
 		}
-		if !fullSource && (extendsInvitation(before, original, after) ||
-			((len(words) == 1 || reportLabel.MatchString(before)) && continuesOffer(after))) {
+		fragment := text[match[0]:match[1]]
+		source := copies[strings.ToLower(reportSource(fragment))]
+		if source == "" {
+			continue
+		}
+		urls := extractURLs(source)
+		wordCount := len(strings.Fields(source))
+		fullSource := wordCount > 2 || len(urls) > 0
+		start, length := unitsLen(before), unitsLen(fragment)
+		if overlapsLink(added, start, start+length) {
+			continue
+		}
+		// A referral query, path, port or longer domain changes the
+		// destination even when the visible copy is an exact prefix.
+		if len(urls) > 0 {
+			rest := after
+			if i := strings.IndexFunc(rest, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.Is(unicode.So, r) || strings.ContainsRune("…«»“”", r)
+			}); i >= 0 {
+				rest = rest[:i]
+			}
+			if !sameDestinations(urls, extractURLs(text[match[0]:match[1]]+rest)) {
+				continue
+			}
+		}
+		if (len(urls) == 0 && extendsInvitation(before, source, after)) ||
+			(!fullSource && (wordCount == 1 || reportLabel.MatchString(before)) && continuesOffer(after)) {
 			// A new destination on a direct invitation is independent.
 			// A mention alone could address either the seller or a moderator.
 			sharedPrefix = len(extractURLs(after)) == 0
 			continue
 		}
-		u.Remove(unitsLen(before), unitsLen(text[match[0]:match[1]]))
+		u.Remove(start, length)
 		// A second use of a short product name may belong to a new ad.
-		if !fullSource {
+		if !fullSource && source == original {
 			break
 		}
 	}
@@ -91,10 +174,12 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 // The entire suffix must be a transaction, not just contain one word or
 // amount compatible with a sale. Other text is screened without the copy.
 const (
-	salesPrice      = `(?:(?:за |по цене )?(?:[₽$€] *\d+|\d+(?: \d{3})? *(?:[₽$€]|руб(?:лей|ля|ль)?|р|[кk])))`
-	salesHandle     = `@[a-z][a-z0-9_]{3,31}`
-	salesContact    = `(?:в лс|в личку|в директ|в личные сообщения|мне|` + salesHandle + `)`
-	salesInvitation = `(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|подписывай(?:ся|тесь)|присоединяй(?:ся|тесь)|забирай(?:те)?|получи(?:те)?|обращай(?:ся|тесь)|свяжи(?:сь|тесь))`
+	salesPrice        = `(?:(?:за |по цене )?(?:[₽$€] *\d+|\d+(?: \d{3})? *(?:[₽$€]|руб(?:лей|ля|ль)?|р|[кk])))`
+	salesHandle       = `@[a-z][a-z0-9_]{3,31}`
+	salesContact      = `(?:в лс|в личку|в директ|в личные сообщения|мне|` + salesHandle + `)`
+	productInvitation = `(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|скачай(?:те)?|установи(?:те)?|переходи(?:те)?|закажи(?:те)?|вступай(?:те)?|покупай(?:те)?|подпиши(?:сь|тесь)|подписывай(?:ся|тесь)|присоединяй(?:ся|тесь)|забирай(?:те)?|получи(?:те)?)`
+	contactInvitation = `(?:обращай(?:ся|тесь)|свяжи(?:сь|тесь))`
+	salesInvitation   = `(?:` + productInvitation + `|` + contactInvitation + `)`
 )
 
 var (
@@ -135,17 +220,13 @@ func continuesOffer(after string) bool {
 	return salesSuffix.MatchString(strings.TrimRight(after, " .!?…"))
 }
 
-func maskReportEvidence(u telegramapi.TextMask, original string) bool {
-	sharedPrefix := maskReportCopy(u, original)
+func maskReportEvidence(u telegramapi.TextMask, original string, added []messageEntity) bool {
+	sharedPrefix := maskReportCopy(u, original, added)
 	text := u.Visible()
 	if label := reportPrefix.FindString(text); label != "" {
 		u.Remove(0, unitsLen(label))
-		text = u.Visible()
-		if sameReportText(text, strings.TrimSpace(original)) {
-			clear(u)
-			return false
-		}
 	}
+	text = u.Visible()
 	// The complaint label need not come first. Preserve unquoted text both
 	// before and after each balanced quotation, even across multiple lines.
 	offset := 0
@@ -166,16 +247,9 @@ func maskReportEvidence(u telegramapi.TextMask, original string) bool {
 	}
 }
 
-// authoredText is shared by command routing and moderation of ordinary
-// messages, captions and commands addressed to other bots.
-func authoredText(text, original string, entities []messageEntity) (string, []messageEntity) {
-	remaining, links, _ := authoredContent(text, original, entities)
-	return remaining, links
-}
-
 // The last result flags an ambiguous product prefix carried over from
 // the message being reported. The command router only needs the text.
-func authoredContent(text, original string, entities []messageEntity) (string, []messageEntity, bool) {
+func authoredContent(text string, source reportOrigin, entities []messageEntity) (string, []messageEntity, bool) {
 	commandEnd := 0
 	report := false
 	if strings.HasPrefix(strings.TrimSpace(text), "/") {
@@ -190,16 +264,17 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 	}
 
 	u := telegramapi.NewTextMask(text)
+	original := strings.TrimSpace(source.Text + " " + source.Caption)
 	var sharedPrefix bool
 	if report {
 		u.Remove(0, commandEnd)
-		sharedPrefix = maskReportEvidence(u, original)
+		sharedPrefix = maskReportEvidence(u, original, source.newLinks(entities))
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
 	if report && remaining != "" && !sharedPrefix {
 		// Remove evidence and moderator-directed comments with their links
 		// before any price, handle or destination can count toward a sale.
-		if maskReportNarrative(u, original) {
+		if maskReportNarrative(u, original, links) {
 			remaining, links = u.Remaining(links)
 		}
 		if len(links) == 0 && (reportLabel.MatchString(remaining) ||
@@ -224,13 +299,13 @@ const (
 )
 
 var (
-	ownTrade          = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + tradeVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
+	ownTrade          = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + tradeVerbs + `|` + productInvitation + `)(?:[^\pL]|$)`)
 	sellerVoice       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + sellerVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
 	saleLabel         = regexp.MustCompile(`(?i)(?:^|[^\pL])` + offerLabels + `(?:[^\pL]|$)`)
 	negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:(?:на)?пиши(?:те)?|` + salesInvitation + `|` + sellerVerbs + `|` + offerLabels + `)(?:[^\pL]|$)`)
 	proofLabel        = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:скрин(?:шот)?|пруф|доказательств|переписк)\pL*(?:[^\pL]|$)`)
-	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:на)?пиши(?:те)?|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
-	sellerContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|контакты|заявки|подробности|связь)[\s:—-]+` + salesHandle + `(?:[^\pL\pN_]|$)`)
+	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:(?:на)?пи(?:сать|ши(?:те)?)|` + contactInvitation + ` (?:в лс|в личку))|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
+	sellerContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + `(?: с)?|контакты|заявки|подробности|связь)[\s:—-]+` + salesHandle + `(?:[^\pL\pN_]|$)`)
 	addressed         = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
 	sourceOwner       = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:него|не[её]|них)(?:[^\pL]|$)`)
 	lossNarrative     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
@@ -277,13 +352,20 @@ func reportNarrative(text string) bool {
 // occupy different sentences. A service verb such as "сделаю" only
 // counts with a commercial object recognized by the normal detector.
 // Never use a generic price/contact match to override a complaint.
-func independentOffer(passage string) bool {
+func independentOffer(passage string, hasLink bool) bool {
 	if strings.TrimSpace(passage) == "" {
 		return false
 	}
-	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: passage})
+	hasLink = hasLink || messageURLPattern.MatchString(passage)
+	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: passage, HasLink: hasLink})
 	if signal.EvidenceCoverage < .5 || signalScore(signal) < .9 {
 		return false
+	}
+	// A concrete advertising destination, or affirmative mass hiring
+	// with employment terms, is independent of the complaint. The compact
+	// job rule alone can also match a loss plus a reference to DMs.
+	if hasLink || slices.Contains(signal.MatchedRules, "MESSAGE_AD_JOB_01") {
+		return true
 	}
 	for _, reason := range signal.ReasonCodes {
 		switch reason {
@@ -296,11 +378,50 @@ func independentOffer(passage string) bool {
 	return false
 }
 
+// Evidence sharing can itself have a contact instruction. Only separate
+// it from a neighbouring clause if that clause contains a complete offer
+// in the author's own voice. Keep all offsets in Telegram coordinates.
+var proofSeparator = regexp.MustCompile(`[,;:—–]\s+`)
+
+func separateProof(u telegramapi.TextMask, offset int, sentence string) bool {
+	proof := proofLabel.FindStringIndex(sentence)
+	if proof == nil {
+		return false
+	}
+	offer := func(s string) bool {
+		if reportNarrative(s) || !sellerVoice.MatchString(s) {
+			return false
+		}
+		signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: s})
+		return signalScore(signal) >= .9 && signal.EvidenceCoverage >= .5
+	}
+	// Consider the longest clause first on each side, so that the
+	// product, payment and invitation stay together.
+	left, right := 0, len(sentence)
+	for _, cut := range proofSeparator.FindAllStringIndex(sentence, -1) {
+		if cut[1] <= proof[0] {
+			left = cut[0]
+		}
+		if cut[0] >= proof[1] {
+			right = cut[1]
+			break
+		}
+	}
+	if left > 0 && !offer(sentence[:left]) {
+		left = 0
+	}
+	if right < len(sentence) && !offer(sentence[right:]) {
+		right = len(sentence)
+	}
+	u.Remove(offset+unitsLen(sentence[:left]), unitsLen(sentence[left:right]))
+	return left > 0 || right < len(sentence)
+}
+
 // Within a complaint the default attribution is to the reported user.
 // Keep each independent solicitation and its supporting sentences. A
 // moderator request separates two passages: a new ad after that request
 // must not turn a description before it into the reporter's own pitch.
-func maskReportNarrative(u telegramapi.TextMask, original string) bool {
+func maskReportNarrative(u telegramapi.TextMask, original string, links []messageEntity) bool {
 	text := u.Visible()
 	if !reportNarrative(text) && !sameReportSubject(text, original) {
 		return false
@@ -308,7 +429,7 @@ func maskReportNarrative(u telegramapi.TextMask, original string) bool {
 	start, offset, passageStart := 0, 0, 0
 	soliciting := false
 	finish := func() {
-		if !soliciting && passageStart < offset && !independentOffer(u[passageStart:offset].Visible()) {
+		if !soliciting && passageStart < offset && !independentOffer(u[passageStart:offset].Visible(), overlapsLink(links, passageStart, offset)) {
 			u.Remove(passageStart, offset-passageStart)
 		}
 		soliciting = false
@@ -326,6 +447,9 @@ func maskReportNarrative(u telegramapi.TextMask, original string) bool {
 		ownOffer := strings.Contains(strings.ToLower(affirmative), "у меня") && saleLabel.MatchString(affirmative)
 		outreach := ownTrade.MatchString(affirmative) || sellerContact.MatchString(affirmative) ||
 			((!narrative || ownOffer) && directContact.MatchString(affirmative))
+		if proofLabel.MatchString(sentence) {
+			outreach = separateProof(u, offset, sentence)
+		}
 		if narrative && !outreach {
 			finish()
 			u.Remove(offset, n)
