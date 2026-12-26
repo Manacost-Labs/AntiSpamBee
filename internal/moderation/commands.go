@@ -280,6 +280,33 @@ type parsedCommand struct {
 	ReplyMessageID int64
 }
 
+// A report may quote the offending message. Only a complete quotation,
+// a short report label or a copy of the replied-to text is evidence here.
+// An unrelated pitch appended after the command still goes to moderation.
+func reportEvidence(tail, original string) bool {
+	original = strings.Join(strings.Fields(original), " ")
+	for _, label := range []string{"спам", "скам", "реклама", "мошенничество", "spam", "scam"} {
+		if strings.EqualFold(tail, label) {
+			return true
+		}
+		lower := strings.ToLower(tail)
+		if strings.HasPrefix(lower, label+":") || strings.HasPrefix(lower, label+" ") {
+			tail = strings.TrimSpace(tail[len(label)+1:])
+			break
+		}
+	}
+	if (original != "" && tail == original) || strings.HasPrefix(tail, "> ") {
+		return true
+	}
+	for _, pair := range [][2]string{{"«", "»"}, {"“", "”"}, {"„", "“"}, {"‘", "’"}, {"\"", "\""}, {"'", "'"}} {
+		if body, ok := strings.CutPrefix(tail, pair[0]); ok {
+			quoted, rest, closed := strings.Cut(body, pair[1])
+			return closed && quoted != "" && strings.Trim(rest, " .!?…") == ""
+		}
+	}
+	return false
+}
+
 func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 	type user struct {
 		ID int64 `json:"id"`
@@ -289,8 +316,10 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 		Type string `json:"type"`
 	}
 	type reply struct {
-		MessageID int64 `json:"message_id"`
-		From      *user `json:"from"`
+		Text      string `json:"text"`
+		Caption   string `json:"caption"`
+		MessageID int64  `json:"message_id"`
+		From      *user  `json:"from"`
 	}
 	var update struct {
 		Message *struct {
@@ -326,6 +355,15 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 	// must not let a public ad skip moderation or execute an admin action.
 	if update.Message.Chat.Type != "private" && len(update.Message.Markup) > 0 {
 		return parsedCommand{}, false
+	}
+	if name == "report" && len(fields) > 1 {
+		var original string
+		if reply := update.Message.ReplyToMessage; reply != nil {
+			original = reply.Text + " " + reply.Caption
+		}
+		if reportEvidence(strings.Join(fields[1:], " "), original) || messageContent(payload).HasBlockquote {
+			fields = fields[:1]
+		}
 	}
 	if update.Message.Chat.Type != "private" && len(fields) > 1 {
 		if len(fields) != 2 {

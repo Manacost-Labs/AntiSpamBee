@@ -86,7 +86,7 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	// An implicit VPN mention (e.g. a trial or tariff without a direct
 	// invitation) is ambiguous when the VPN rule is the only evidence.
 	implicitVPN := len(rules) == 1 && containsString(reasons, ReasonVPNPromotion) &&
-		!directVPNInvitation(combined, hasLink)
+		!explicitVPNPitch(normalize(combined))
 	if deal := offeredDeal(combined, hasLink); deal != "" && !discussion && (score < .90 || implicitVPN) {
 		score = max(score, .95)
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation, deal)

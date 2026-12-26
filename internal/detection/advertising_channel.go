@@ -54,8 +54,8 @@ func (d *AdvertisingChannelDetector) Analyze(profile Profile) Signal {
 	reasons := []string{ReasonConfirmedAdvertisingChannel}
 	rules := []string{"CHANNEL_ALL_SAMPLED_POSTS_PROMOTIONAL"}
 	allAdult := true
-	for i, post := range channel.RecentPosts {
-		postSignal := d.analyzeChannelPost(post, channel, channel.PostHasLink(i))
+	for _, post := range channel.RecentPosts {
+		postSignal := d.analyzeChannelPost(post, channel)
 		if !confirmedChannelOffer(post, postSignal) {
 			return signal
 		}
@@ -66,7 +66,7 @@ func (d *AdvertisingChannelDetector) Analyze(profile Profile) Signal {
 	// A personal description contradicts an advertising-only sample. A plain
 	// adult description can corroborate posts that all actively advertise access.
 	if description := strings.TrimSpace(channel.Description); description != "" &&
-		!confirmedChannelOffer(description, d.analyzeChannelPost(description, channel, false)) &&
+		!confirmedChannelOffer(description, d.analyzeChannelPost(description, channel)) &&
 		!(allAdult && hasAdultChannelContext(description)) {
 		return signal
 	}
@@ -84,8 +84,10 @@ func (d *AdvertisingChannelDetector) Analyze(profile Profile) Signal {
 	return signal
 }
 
-func (d *AdvertisingChannelDetector) analyzeChannelPost(post string, channel *PersonalChannel, hiddenLink bool) Signal {
-	signal := d.messages.Analyze(MessageContent{Text: post, HasLink: hiddenLink})
+func (d *AdvertisingChannelDetector) analyzeChannelPost(post string, channel *PersonalChannel) Signal {
+	// Hidden destinations are only context for the profile hint and models.
+	// A text_link on a topic must not turn it into independent ban evidence.
+	signal := d.messages.Analyze(MessageContent{Text: post})
 	if possibleChannelPromotionWarning(post) {
 		signal.EvidenceCoverage = 0
 		return signal

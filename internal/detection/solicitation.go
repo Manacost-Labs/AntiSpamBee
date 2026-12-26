@@ -52,18 +52,20 @@ func IsAdDiscussion(m MessageContent) bool {
 		return true
 	}
 	if vpnSpelling.MatchString(text) {
+		if containsOfferToken(text, "где", "какой", "какая", "какие", "куда", "почему", "ли", "откуда", "как") &&
+			(strings.Contains(raw, "?") || containsAny(text, "скачать", "подключить", "установить", "настроить", "взять", "найти")) && !explicitVPNPitch(text) {
+			return true
+		}
 		return containsAny(text, "у кого", "кто платит", "стоит ли", "кто может помочь", "как подключ", "как установ", "как скачать", "подскажите", "посоветуйте", "кто пробовал", "кто пользуется", "кто нибудь", "какой впн", "какой vpn", "не работает", "не подключается", "перестал работать", "кто еще", "работает ли", "еще работает", "у меня перестал", "помогите настроить", "у вас работает")
 	}
 	return false
 }
 
-func directVPNInvitation(raw string, linked bool) bool {
-	if !linked {
-		return false
-	}
-	text := normalize(raw)
+// An explicit invitation can direct users to a handle, DMs or a profile.
+// Keep independent performance and savings claims on the existing rule.
+func explicitVPNPitch(text string) bool {
 	return containsOfferToken(text, "подключи", "подключите", "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите") ||
-		containsAny(text, "получи доступ", "получите доступ", "забудь про блокировки")
+		containsAny(text, "получи доступ", "получите доступ", "забудь про блокировки", "зачем платить", "хватит платить", "сливать деньги", "летает telegram", "только у нас", "летают все соц", "работают все соц")
 }
 
 // Each new match is provisional. The model must independently support

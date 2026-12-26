@@ -2,6 +2,7 @@ package moderation
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -515,5 +516,40 @@ func TestKeyboardOnCommandReachesContentScreen(t *testing.T) {
 	event := telegramEvent(`{"message":{"message_id":19,"chat":{"type":"supergroup","id":-1001},"from":{"id":8},"text":"/help","reply_markup":{"inline_keyboard":[[{"text":"Быстрая работенка 5000 рублей","url":"https://example.com"}]]}}}`)
 	if err = r.Process(context.Background(), event); err != nil || f.calls != 1 {
 		t.Errorf("fallback count=%d, err=%v", f.calls, err)
+	}
+}
+
+func TestReportReplyPreservesQuotedAndCopiedEvidence(t *testing.T) {
+	const offer = "Бесплатный VPN, подключайся https://example.com"
+	for _, chat := range []string{"-1001", "-1002"} {
+		for _, tc := range []struct {
+			text, original string
+			report         bool
+		}{
+			{"/report «" + offer + "»", offer, true},
+			{"/report@AntiSpamBeeBot \"" + offer + "\"", "", true},
+			{"/report " + offer, offer, true},
+			{"/report спам: “" + offer + "”", offer, true},
+			{"/report спам", offer, true},
+			{"/report спам: " + offer, offer, true},
+			{"/report реклама «" + offer + "»", offer, true},
+			{"/report " + offer, "Привет", false},
+			{"/report «Привет» " + offer, "Привет", false},
+			{"/help " + offer, offer, false},
+		} {
+			f := &fallbackStub{}
+			store := &commandStoreStub{}
+			router, err := NewCommandRouter(store, &commandTelegramStub{}, f, 501, "AntiSpamBeeBot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%s,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, tc.text, tc.original))
+			if err := router.Process(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			if (store.reportedUser == 19) != tc.report || (f.calls > 0) == tc.report || len(store.outcome.Actions) > 0 {
+				t.Errorf("%s %q reported=%d fallback=%d", chat, tc.text, store.reportedUser, f.calls)
+			}
+		}
 	}
 }

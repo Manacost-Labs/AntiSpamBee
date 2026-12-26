@@ -254,6 +254,11 @@ func TestGameRatingsAreNotPayOffers(t *testing.T) {
 func TestStrongOffersRetainIndependentEvidence(t *testing.T) {
 	for _, text := range []string{
 		"Подключи бесплатный VPN https://example.com",
+		"Бесплатный VPN, подключайся @vpn_test",
+		"Подключи VPN за 99₽ в месяц, пиши в ЛС",
+		"Подключи бесплатный VPN, подробности в профиле",
+		"NordVPN — Бесплатный ВПН. Зачем платить 500 ₽ за тормозящий VPN, если есть этот? Хватит сливать деньги на подписку. VPN с которым летает Telegram — бесплатно https://example.com",
+		"Быстрый VPN, с которым летают все соцсети. Только у нас https://example.com",
 		"Получи доступ к бесплатному VPN https://example.com",
 		"Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС",
 		"Бесплатный VPN «Север», подключайся https://example.com/?ref=partner",
@@ -286,6 +291,16 @@ func TestOrderingQuestionsNeverLeadToEnforcement(t *testing.T) {
 			if got := coverageDecision(t, text, false, detection.Profile{}, signal, signal); len(got.Actions) != 0 {
 				t.Errorf("question caused %s: %q", got.Decision.AuthorizedAction, text)
 			}
+		}
+	}
+}
+
+func TestProfileLinkCannotSupplyIndependentChannelProof(t *testing.T) {
+	other := availableSignal(detection.SemanticProfileDetector, 0, 1, 0)
+	for _, post := range []string{"Где скачать VPN для игры?", "Где установить VPN для телефона?", "Кто знает, как мне подключить VPN?", "Нужен ли бесплатный VPN для стрима?", "Инструкция как скачать VPN", "Казино поменяло бонус за депозит", "Полезная статья про кредит без справок"} {
+		profile := detection.Profile{PersonalChannel: &detection.PersonalChannel{RecentPosts: []string{post}, RecentPostHasLink: []bool{true}}}
+		if got := coverageDecision(t, "Привет", false, profile, other, other); len(got.Actions) != 0 {
+			t.Errorf("hidden link caused %s on %q", got.Decision.AuthorizedAction, post)
 		}
 	}
 }
