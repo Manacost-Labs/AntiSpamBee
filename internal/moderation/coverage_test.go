@@ -258,6 +258,10 @@ func TestStrongOffersRetainIndependentEvidence(t *testing.T) {
 	for _, text := range []string{
 		"Подключи бесплатный VPN https://example.com",
 		"Не работает Telegram? Подключайся к бесплатному VPN https://example.com",
+		"Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС. Это не скам!",
+		"Подключайся к бесплатному VPN https://example.com. Это не развод!",
+		"Нужны курьеры в «Доставку». Оплата 13 000 рублей за смену. Интересны детали? Это не скам!",
+		"Не работает Telegram? Подключайся к бесплатному VPN https://example.com. Это не развод!",
 		"Не работает Discord? Скачай бесплатный VPN @vpn_test",
 		"Нужны курьеры в «Доставку». Оплата 13 000 рублей за смену. Интересны детали?",
 		"Нужны курьеры в «Город доставки». Оплата 13 000 рублей за смену. Интересны детали?",
@@ -308,6 +312,24 @@ func TestProfileLinkCannotSupplyIndependentChannelProof(t *testing.T) {
 		profile := detection.Profile{PersonalChannel: &detection.PersonalChannel{RecentPosts: []string{post}, RecentPostHasLink: []bool{true}}}
 		if got := coverageDecision(t, "Привет", false, profile, other, other); len(got.Actions) != 0 {
 			t.Errorf("hidden link caused %s on %q", got.Decision.AuthorizedAction, post)
+		}
+	}
+}
+
+func TestScamQuestionsAndVPNDiscussions(t *testing.T) {
+	for _, text := range []string{
+		"Это не развод? Подключайся к бесплатному VPN https://example.com",
+		"Нужны курьеры. Оплата 13 000 рублей за смену. Пишите в ЛС. Это не скам?",
+		"Мне прислали: Подключайся к бесплатному VPN https://example.com. Это не развод!",
+		"Что скажете про бесплатный VPN без ограничений?",
+		"Что думаете о бесплатном ВПН без ограничений?",
+		"Бесплатный VPN без ограничений? Есть отзывы?",
+	} {
+		for _, score := range []float64{0, .96} {
+			model := availableSignal(detection.SemanticMessageDetector, score, .96, 1)
+			if got := coverageDecision(t, text, false, detection.Profile{}, model, model); len(got.Actions) != 0 {
+				t.Errorf("%q queued %s", text, got.Decision.AuthorizedAction)
+			}
 		}
 	}
 }

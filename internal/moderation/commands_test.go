@@ -722,3 +722,68 @@ func TestReportMustNotRemoveAPartialProductMatch(t *testing.T) {
 		t.Fatalf("truncated invitation: %q", got)
 	}
 }
+
+func TestReportShortSourceWithModeratorRequest(t *testing.T) {
+	for _, tc := range []struct{ source, comment string }{
+		{"Подключи vpn.example.com", ", забаньте пожалуйста!"},
+		{"Подключи vpn.example.com", ", проверьте ссылку, пожалуйста!"},
+		{"Продам аккаунт", ", @admin проверьте ссылку!"},
+		{"Бесплатный VPN, подключайся https://example.com", ", проверьте ссылку, @moderator!"},
+		{"Подключи vpn.example.com", ", снесите это пожалуйста!"},
+		{"Подключи vpn.example.com", ", опять он здесь"},
+		{"Продам аккаунт", ", @admin кикните его"},
+		{"Продам аккаунт", ", @admin забаньте пожалуйста!"},
+		{"Продам аккаунт", ", @moderator_123, проверьте его!"},
+		{"Продам аккаунт", " — удалите, пожалуйста, @admin"},
+		{"Сделаю сайт", ", @moderator заблокируйте спамера"},
+		{"Подключи VPN", ", @admin забаньте его!"},
+	} {
+		for _, cmd := range []string{"/report", "/report@AntiSpamBeeBot", "/report@AnotherBot"} {
+			for _, chat := range []int64{-1001, -1002} {
+				st := &recordingStore{}
+				clear := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, 0, 1, 1)}
+				proc, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(), WithContentAnalyzer(clear, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, clear),
+					WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				store := &commandStoreStub{}
+				r, err := NewCommandRouter(store, &commandTelegramStub{}, proc, 501, "AntiSpamBeeBot")
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, cmd+" "+tc.source+tc.comment, tc.source))
+				if err = r.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				if (store.reportedUser == 19) != (cmd != "/report@AnotherBot") || len(st.outcome.Actions) > 0 || strings.Contains(messageContent(event.Payload).Text, tc.source) {
+					t.Errorf("group=%d %s %s%s reported=%d action=%s", chat, cmd, tc.source, tc.comment, store.reportedUser, st.outcome.Decision.AuthorizedAction)
+				}
+			}
+		}
+	}
+}
+
+func TestIndependentPromotionAfterShortCopy(t *testing.T) {
+	const ad = "Бесплатный VPN, подключайся https://example.com"
+	for _, tc := range []struct{ source, tail string }{
+		{"Продам аккаунт", "Продам аккаунт, @admin забаньте пожалуйста!\n" + ad},
+		{"Подключи VPN", "Подключи VPN, проверьте!\n" + ad},
+		{"Привет", "Привет, забаньте его. " + ad},
+		{"Бесплатный VPN", ad},
+		{"Бесплатный VPN", "Это реклама: " + ad},
+		{"Бесплатный VPN", "Это спам: " + ad},
+		{"VPN", "Спам: " + ad},
+		{"Продам аккаунт", "Реклама: Продам аккаунт, пишите @trade_bot"},
+		{"Привет", "Привет, забаньте его. Продам аккаунт @trade_bot"},
+	} {
+		event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, "/report "+tc.tail, tc.source))
+		if _, ok := parseCommand(event.Payload); ok {
+			t.Errorf("offer routed as complaint: %q", tc.tail)
+		}
+		got := detection.NewMessageAdDetector().Analyze(messageContent(event.Payload))
+		if got.Score == nil || *got.Score < .9 || got.EvidenceCoverage < .5 {
+			t.Errorf("lost separate offer %q", tc.tail)
+		}
+	}
+}

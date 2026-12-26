@@ -10,7 +10,10 @@ import (
 // Require a transaction or direction to the advertiser in addition to the name.
 var (
 	// Keep punctuation after URLs, including a real trailing question.
-	linkQuery      = regexp.MustCompile(`(?i)(?:https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}/?)[^\s?«»“”„‘’"]*\?[^\s?«»“”„‘’"]+`)
+	linkQuery = regexp.MustCompile(`(?i)(?:https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}/?)[^\s?«»“”„‘’"]*\?[^\s?«»“”„‘’"]+`)
+	// A declarative assurance can be part of a pitch. Leave a question
+	// such as "это не развод?" intact for the warning checks below.
+	scamDenial     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:это\s+)?не\s+(?:скам|развод|обман|спам)(?:[.!…]+(?:\s|$)|\s*$)`)
 	quickPayment   = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:[1-9][0-9]{0,2}[.,][0-9]{3} *(?:₽|р|руб(?:лей|ля|ль)?)|[1-9][0-9]? *тыс(?:яч[аи]?)?)(?:$|[^\pL\pN])`)
 	vpnPriceHandle = regexp.MustCompile(`(?i)(?:^|_)vpn_?[1-9][0-9]{1,4}(?:rub|rubles|r)(?:_|$)`)
 	vpnSpelling    = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
@@ -74,6 +77,7 @@ func IsAdDiscussion(m MessageContent) bool {
 	if strings.Contains(raw, "?") {
 		raw = linkQuery.ReplaceAllString(raw, " ")
 	}
+	raw = scamDenial.ReplaceAllString(raw, " ")
 	text := normalize(raw)
 	if containsAny(text, "оформить заказ", "сделать заказ", "как заказать", "где заказать", "как оплатить заказ") &&
 		(containsOfferToken(text, "как", "где", "можно", "ли", "подскажите", "помогите", "получается", "почему") || strings.Contains(raw, "?")) {
@@ -84,7 +88,7 @@ func IsAdDiscussion(m MessageContent) bool {
 	}
 	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatedPitch.MatchString(text) ||
 		containsAny(text, "как пожаловаться", "пожалуйтесь", "типичный обман", "не покупайте", "это развод",
-			"это скам", "это не развод", "это не скам", "не ведитесь", "не нажимайте", "что за спам", "осторожно скам",
+			"это скам", "не ведитесь", "не нажимайте", "что за спам", "осторожно скам",
 			"кому еще такое", "кто еще получил", "кто то еще такое получил", "разбор мошен", "пример сообщения", "сообщение от незнакомца") ||
 		strings.HasPrefix(strings.TrimSpace(raw), ">") {
 		return true
@@ -111,6 +115,12 @@ func IsAdDiscussion(m MessageContent) bool {
 			if vpnSpelling.MatchString(a) && vpnInvitation(a) && !strings.Contains(answer, "?") && !containsOfferToken(a, "не", "как", "почему", "где", "ли") {
 				return false
 			}
+		}
+		if strings.Contains(raw, "?") && !explicitVPNPitch(text) &&
+			(containsOfferToken(text, "что", "отзывы", "мнения", "посоветуете", "скажете", "думаете") ||
+				(!m.HasLink && !containsLikelyLink(raw) && !compactOfferContactPattern.MatchString(raw) &&
+					!containsAny(text, "в лич", "в лс", "в профиле", "в био", "по ссылке", "пиши", "пишите"))) {
+			return true
 		}
 		if containsOfferToken(text, "где", "какой", "какая", "какие", "куда", "почему", "ли", "откуда", "как") &&
 			(strings.Contains(raw, "?") || containsAny(text, "скачать", "подключить", "установить", "настроить", "взять", "найти")) && !explicitVPNPitch(text) {

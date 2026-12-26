@@ -59,8 +59,12 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 			continue
 		}
 		next, _ := utf8.DecodeRuneInString(after)
+		// A short name can be the beginning of the author's offer.
+		// Look at the adjoining clause, not a label elsewhere in the reply.
+		// A separate sentence still gets screened on its own.
+		separate := unicode.IsSpace(next) || unicode.IsPunct(next)
 		boundary := after == "" || strings.ContainsRune("\r\n.!?…»”’\"')]", next) ||
-			(len(words) > 2 && (unicode.IsSpace(next) || unicode.IsPunct(next))) ||
+			(separate && (len(words) > 2 || !continuesOffer(after))) ||
 			strings.HasPrefix(strings.TrimSpace(after), "(")
 		if !boundary && !reportLabel.MatchString(after) {
 			continue
@@ -69,6 +73,18 @@ func maskReportCopy(u telegramapi.TextMask, original string) bool {
 		copied = true
 	}
 	return copied
+}
+
+func continuesOffer(after string) bool {
+	clause := strings.TrimLeft(after, " ,:;–—-\t")
+	if end := strings.IndexAny(clause, "\r\n!?…"); end >= 0 {
+		clause = clause[:end]
+	}
+	if request := moderationRequest.FindStringIndex(clause); request != nil {
+		return offerContinuation.MatchString(clause[:request[0]])
+	}
+	return strings.ContainsAny(clause, "@₽$€") || strings.IndexFunc(clause, unicode.IsDigit) >= 0 ||
+		len(extractURLs(clause)) > 0 || offerContinuation.MatchString(clause)
 }
 
 func maskReportEvidence(u telegramapi.TextMask, original string) bool {
@@ -140,14 +156,30 @@ func authoredText(text, original string, entities []messageEntity) (string, []me
 // complaint. Extra offers, prices and contact destinations go through the
 // normal processor independently, without using the copied source.
 func reportComment(text string) bool {
-	if len(extractURLs(text)) != 0 || strings.ContainsAny(text, "@₽$€") || strings.IndexFunc(text, unicode.IsDigit) >= 0 {
+	if len(extractURLs(text)) != 0 {
 		return false
 	}
-	if !moderationRequest.MatchString(text) {
+	// A brief plain-language comment on a copied report need not use
+	// a prescribed moderation verb. Screen longer or multi-line tails.
+	if !moderationRequest.MatchString(text) && (strings.ContainsAny(text, "@\r\n") || len(strings.Fields(text)) > 8 || offerContinuation.MatchString(text)) {
+		return false
+	}
+	// A single addressed moderator may have digits in the username.
+	// Keep the original text for the offer check so a seller handle
+	// still completes a separate trade offer.
+	plain := text
+	if loc := reportAddressee.FindStringIndex(text); loc != nil {
+		plain = text[:loc[0]] + " " + text[loc[1]:]
+	}
+	if strings.ContainsAny(plain, "@₽$€") || strings.IndexFunc(plain, unicode.IsDigit) >= 0 {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
 	return signal.Score == nil || *signal.Score == 0
 }
 
-var moderationRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:спам|реклама|скам|забаньте|забанить|бан|удалите|удалить|проверьте|проверить|блокируйте|заблокируйте|мошенники?|жалоба|модераторы?|админы?)(?:[^\pL]|$)`)
+var (
+	offerContinuation = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подключ|скача|установ|пиши|напиш|переход|закаж|вступ|покуп|подпис|забира|получи|ссылк|тариф|подробност|в (?:лс|лич|профил|био|директ)|по цен)`)
+	reportAddressee   = regexp.MustCompile(`(?:^|[\s,.:;!?()—–-])@[a-zA-Z][a-zA-Z0-9_]{3,31}\b`)
+	moderationRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:спам|спамер[аы]?|реклама|скам|кикните|снесите|(?:за)?баньте|(?:за)?банить|бан|удалите|удалить|проверьте|проверить|блокируйте|заблокируйте|мошенники?|жалоба|модераторы?|админы?)(?:[^\pL]|$)`)
+)
