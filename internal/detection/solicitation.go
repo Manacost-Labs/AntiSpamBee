@@ -76,6 +76,41 @@ func withoutSalesAssurances(raw string) string {
 	return scamDenial.ReplaceAllString(raw, "$1 $2")
 }
 
+// Only associate a reporting verb with its own clause. Punctuation in
+// URLs and a different sentence's invitation to DM are not report cues.
+var reportURL = regexp.MustCompile(`(?i)https?://[^\s«»“”„"<>]+`)
+var solicitationContact = regexp.MustCompile(`(?:^| )(?:на)?пиши(?:те)? (?:мне |нам )?в (?:лс|личку|личные сообщения)(?: |$)`)
+var speechEnd = regexp.MustCompile(`[,;:.!?…«“„"\r\n]`)
+
+func isReportedSpeech(raw, text string) bool {
+	if !reportedPitch.MatchString(text) {
+		return false
+	}
+	raw = reportURL.ReplaceAllString(raw, " ")
+	start := 0
+	for _, end := range speechEnd.FindAllStringIndex(raw, -1) {
+		clause := normalize(raw[start:end[0]])
+		if reportsReceipt(clause, strings.ContainsAny(raw[end[0]:end[1]], "«“„\":?")) {
+			return true
+		}
+		start = end[1]
+	}
+	return reportsReceipt(normalize(raw[start:]), false)
+}
+
+func reportsReceipt(clause string, introducesText bool) bool {
+	if !reportedPitch.MatchString(clause) {
+		return false
+	}
+	clause = solicitationContact.ReplaceAllString(clause, " ")
+	if containsAny(clause, "в лич", "в лс", "в чат", "мне ", "объявлени", "сообщени", "рекламу", "рассылают", "рассылку", "такое", "спам") {
+		return true
+	}
+	// A receipt introducing pasted speech may have a trailing adverb
+	// ("получил вчера: ..."). Testimonials describe a different object.
+	return introducesText && !containsAny(clause, "оплату", "выплат", "деньги", "доступ", "клиент", "пользовател", "курьер", "подписк", "бонус", "скидк", "зарплат")
+}
+
 // IsAdDiscussion protects both local and semantic message evidence. An
 // independent advertising channel is assessed separately.
 func IsAdDiscussion(m MessageContent) bool {
@@ -103,8 +138,7 @@ func IsAdDiscussion(m MessageContent) bool {
 		strings.HasPrefix(strings.TrimSpace(raw), ">") {
 		return true
 	}
-	if reportedPitch.MatchString(text) && (strings.ContainsAny(raw, "«“„\"?:") ||
-		containsAny(text, "в лич", "в лс", "в чат", "мне ", "такое объявление", "такое сообщение", "такие сообщения", "рекламу", "рассылают")) {
+	if isReportedSpeech(raw, text) {
 		return true
 	}
 	if containsOfferToken(text, "скам", "развод", "обман", "спам", "мошенники", "мошенник") &&

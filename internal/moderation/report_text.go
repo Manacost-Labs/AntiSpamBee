@@ -196,13 +196,15 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 		sharedPrefix = maskReportEvidence(u, original)
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
-	if report {
-		// A report may give a reason without quoting any of the original.
-		// Screen the author's remaining evidence even after a valid copy.
-		remaining = withoutReportedPayments(remaining)
-		if len(links) == 0 && !sharedPrefix && (reportLabel.MatchString(remaining) || reportComment(remaining)) {
+	// A report may give a reason without quoting any of the original.
+	// Screen the author's remaining evidence even after a valid copy.
+	if report && len(links) == 0 && !sharedPrefix {
+		authored := withoutLossNarrative(remaining)
+		evidence := authored != remaining || slices.Contains(u[commandEnd:], 0)
+		if reportLabel.MatchString(authored) || reportComment(authored, evidence) {
 			return "", nil, false
 		}
+		remaining = authored
 	}
 	// Preserve the review-only treatment of a standalone quotation. Mixed
 	// messages supply only the author's own text and links to the models.
@@ -212,40 +214,60 @@ func authoredContent(text, original string, entities []messageEntity) (string, [
 	return remaining, links, sharedPrefix
 }
 
-// A loss is not a wage or asking price. Exclude only the amount next to
-// a past-tense loss verb. Leave independent solicitations, their prices,
-// contact handles and Telegram entities in the moderation input.
-const lossVerb = `(?:выманил|украл|забрал|обманул|кинул|развел|развёл|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перевел|перевёл|заплатил|отправил)(?:а|и|о)?`
-const lossValue = `[₽$€]?[\p{Z}\t]*[0-9]+(?:[ .\x{a0}][0-9]{3})*(?:[\p{Z}\t]*(?:рублей|рубля|рубль|руб|тысяч[аи]?|тыс|[ркk₽$€]))?`
-
-// Allow an intervening object ("у моего друга") in either word order.
-// Do not cross punctuation, another amount or the start of a new offer.
-const lossGap = `(?:[\p{Z}\t]+\pL+){0,6}[\p{Z}\t]+`
-
+// Distinguish the seller's own invitation from a reporter describing
+// a transaction. These are routing cues only, never proof for a ban.
 var (
-	reportedAmount  = regexp.MustCompile(`(?i)` + lossValue)
-	lossBeforeValue = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + lossVerb + lossGap + lossValue + `(?:$|[^\pL\pN])`)
-	lossAfterValue  = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + lossValue + lossGap + lossVerb + `(?:[^\pL\pN]|$)`)
-	newOffer        = regexp.MustCompile(`(?i)(?:^|\s)(?:предлагаю|плачу|продам|куплю|заработай|оплата|заработок|подработка|работ[аеё]нка|ищем|нужны|пишите)(?:\s|$)`)
+	sellerVoice   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|продажа|распродажа|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|набор|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|присылайте заявки|нужны курьеры|подработка от|подработка за|быстрая работ[её]нка|selling|hiring)(?:[^\pL]|$)`)
+	lossNarrative = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
+	contactCTA    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
+	reportContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
+	reportRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|мошенни|оскорб|спам|скам|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
 )
 
-func withoutReportedPayments(text string) string {
-	for _, pattern := range []*regexp.Regexp{lossBeforeValue, lossAfterValue} {
-		text = pattern.ReplaceAllStringFunc(text, func(match string) string {
-			if newOffer.MatchString(match) || invitationVerb.MatchString(match) {
-				return match
-			}
-			return reportedAmount.ReplaceAllString(match, " ")
-		})
+// Payment, contact and job words from a loss narrative must not be joined
+// into an invented offer. Keep independent sentences and explicit pitches,
+// including a sale on the same line. Never drop a destination URL.
+func withoutLossNarrative(text string) string {
+	if !lossNarrative.MatchString(text) {
+		return text
 	}
-	return text
+	var kept strings.Builder
+	retain := func(sentence string) {
+		if !lossNarrative.MatchString(sentence) || messageURLPattern.MatchString(sentence) ||
+			hasSalesIntent(sentence) {
+			kept.WriteString(sentence)
+		} else {
+			kept.WriteByte(' ')
+		}
+	}
+	start := 0
+	for _, end := range sentenceEnd.FindAllStringIndex(text, -1) {
+		retain(text[start:end[1]])
+		start = end[1]
+	}
+	retain(text[start:])
+	return strings.TrimSpace(kept.String())
 }
 
-// Assess a separate offer on its own merits. After removing the source,
-// a reported loss or a moderator mention is not a transaction by itself.
-func reportComment(text string) bool {
+var negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:` + salesInvitation + `|быстрая работ[её]нка|продаю|продам|куплю|предлагаю|покупаю)(?:[^\pL]|$)`)
+
+func hasSalesIntent(text string) bool {
+	authored := negatedInvitation.ReplaceAllString(text, " ")
+	return sellerVoice.MatchString(authored) || invitationVerb.MatchString(authored)
+}
+
+// A zero local score says nothing about whether a seller is soliciting
+// customers. Keep commercial language and unexplained contact instructions
+// on the normal classifier path. A complaint need not include a copy.
+func reportComment(text string, hasEvidence bool) bool {
+	contact := invitationHandle.MatchString(text) || reportContact.MatchString(text)
+	request := reportRequest.MatchString(text)
 	if messageURLPattern.MatchString(text) || continuesOffer(text) ||
-		(invitationVerb.MatchString(text) && invitationHandle.MatchString(text)) {
+		(hasSalesIntent(text) && (contact || !request)) {
+		return false
+	}
+	// A previous quote cannot explain a separate "пишите @seller".
+	if contact && !request && (!hasEvidence || contactCTA.MatchString(text)) {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
