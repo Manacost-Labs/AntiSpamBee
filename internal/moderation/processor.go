@@ -774,6 +774,9 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 			Caption: candidate.Caption,
 		}
 		for _, entity := range append(candidate.Entities, candidate.CaptionEntities...) {
+			if entity.Type == "blockquote" || entity.Type == "expandable_blockquote" {
+				content.HasBlockquote = true
+			}
 			if entity.Type == "url" || entity.Type == "text_link" {
 				content.HasLink = true
 				if entity.URL != "" {

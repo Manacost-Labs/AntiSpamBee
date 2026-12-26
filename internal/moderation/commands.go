@@ -17,7 +17,7 @@ const ReasonModeratorCommand = "MODERATOR_COMMAND"
 
 type commandStore interface {
 	terminalRecorder
-	RecordUserReport(context.Context, string, int64, int64, int64, int64) error
+	RecordUserReport(context.Context, string, int64, int64, int64, int64) (bool, error)
 	IsAuthorizedSenderChat(context.Context, string, int64, int64) (bool, error)
 	GetCommunityPolicy(context.Context, string, int64, int64) (CommunityPolicy, error)
 	ListCommunityPoliciesForModerator(context.Context, string, int64) ([]CommunityPolicy, error)
@@ -89,17 +89,20 @@ func (r *CommandRouter) Process(ctx context.Context, event events.TelegramUpdate
 		if command.ReplyUserID <= 0 || command.ReplyMessageID <= 0 {
 			return r.respondToInvalidCommand(ctx, event, command.ChatID, "Ответьте командой /report на подозрительное сообщение.")
 		}
-		if err := r.store.RecordUserReport(ctx, event.TenantID, command.ChatID, command.SenderID, command.ReplyUserID, command.ReplyMessageID); err != nil {
+		inserted, err := r.store.RecordUserReport(ctx, event.TenantID, command.ChatID, command.SenderID, command.ReplyUserID, command.ReplyMessageID)
+		if err != nil {
 			return fmt.Errorf("record user report: %w", err)
 		}
-		if err := r.recordCommand(ctx, event, nil); err != nil {
-			return err
+		// The unique report row permits one immediate moderator alert. Queue the
+		// group receipt separately so a send failure cannot repeat that alert.
+		ack := "Жалоба уже зарегистрирована."
+		if inserted {
+			ack = "Жалоба сохранена. Уведомить модератора не удалось."
+			if r.notifyReport(ctx, event.TenantID, command) {
+				ack = "Жалоба сохранена и передана модератору."
+			}
 		}
-		ack := "Жалоба сохранена. Уведомить модератора не удалось."
-		if r.notifyReport(ctx, event.TenantID, command) {
-			ack = "Жалоба сохранена и передана модератору."
-		}
-		return r.telegram.SendMessage(ctx, command.ChatID, ack)
+		return r.recordCommand(ctx, event, nil, CommandCommit{Replies: []CommandReply{{ChatID: command.ChatID, Text: ack}}})
 	case "status":
 		if command.ChatType == "private" {
 			return r.handlePersonalStatus(ctx, event, command)

@@ -20,6 +20,7 @@ func TestShortAdEnforcement(t *testing.T) {
 		{text: "Срочный развоз по району, 7500р без задержек", remove: true},
 		{text: "Есть желающие разгрузить фуру? Каждому по 12к дам", remove: true},
 		{text: "Делаю от 17k за полдня, могу научить!", remove: true},
+		{text: "Поднимаю от 26к за пол дня на кошах, могу научить!", remove: true},
 		{text: "Без вложений, работа на районе, 8к за день", remove: true},
 		{text: "Ищу 3 человек в команду, 5000 рублей в день, пишите в лс", remove: true},
 		{text: "Ищем менеджера для ведения канала, детали в ЛС", remove: true},
@@ -105,5 +106,37 @@ func TestShortAdBanNeedsIndependentConfirmation(t *testing.T) {
 				t.Fatalf("got %s, want delete with ban=%t", s.outcome.Decision.AuthorizedAction, tc.ban)
 			}
 		})
+	}
+}
+
+func TestShortAdContext(t *testing.T) {
+	for _, mode := range []string{"STANDARD", "STRICT"} {
+		for _, tc := range []struct{ name, body string }{
+			{"battlegrounds", `"text":"В БГ поднимаю 1к за вечер, могу научить играть за мурлоков"`},
+			{"game score", `"text":"На полях сражений поднимаю 1к за вечер, могу научить играть за мурлоков"`},
+			{"ambiguous score", `"text":"Поднимаю 1к за вечер, могу научить"`},
+			{"game coaching", `"text":"Делаю 15к за день, могу научить играть за мага"`},
+			{"blockquote", `"text":"Нужен один человек на перевозку, 5200р на руки\nЭто скам? Кому ещё такое приходило?","entities":[{"type":"blockquote","offset":0,"length":45}]`},
+			{"caption quote", `"caption":"Нужен один человек на перевозку, 5200р на руки\nЧто думаете?","caption_entities":[{"type":"expandable_blockquote","offset":0,"length":45}]`},
+			{"warning", `"text":"Нужен один человек на перевозку, 5200р на руки. Это скам? Кому ещё такое приходило?"`},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				s := &recordingStore{}
+				model := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, .01, .98, 1)}
+				p, err := NewProcessor(s, &profileFetcherStub{memberStatus: "member"}, detection.NewProfileDetector(),
+					WithContentAnalyzer(model, &imageDownloaderStub{}, -1001),
+					WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: mode, AutomaticActionsEnabled: true, AutobanEnabled: true}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := telegramEvent(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},` + tc.body + `}}`)
+				if err := p.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				if got := s.outcome.Decision.AuthorizedAction; got != ActionAllow || len(s.outcome.Actions) > 0 {
+					t.Fatalf("expected ordinary message, got %s", got)
+				}
+			})
+		}
 	}
 }

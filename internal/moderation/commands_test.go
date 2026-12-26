@@ -52,9 +52,10 @@ func (s *commandStoreStub) RecordTerminal(_ context.Context, event events.Telegr
 	}
 	return nil
 }
-func (s *commandStoreStub) RecordUserReport(_ context.Context, _ string, chatID, reporterID, reportedID, messageID int64) error {
+func (s *commandStoreStub) RecordUserReport(_ context.Context, _ string, chatID, reporterID, reportedID, messageID int64) (bool, error) {
+	inserted := s.reportedUser == 0
 	s.reportedUser = reportedID
-	return nil
+	return inserted, nil
 }
 func (s *commandStoreStub) SetCommunityProtection(_ context.Context, _ string, _ int64, level string) error {
 	s.policyLevel = level
@@ -159,7 +160,7 @@ func TestCommandRouterRecordsUserReport(t *testing.T) {
 	if err := router.Process(context.Background(), event); err != nil {
 		t.Fatal(err)
 	}
-	if store.reportedUser != 42 || len(telegram.messages) != 2 {
+	if store.reportedUser != 42 || len(telegram.messages) != 1 || telegram.recipients[0] != -10099 || store.outcome.Command == nil || len(store.outcome.Command.Replies) != 1 || store.outcome.Command.Replies[0].ChatID != -1001 {
 		t.Fatalf("reported user/messages = %d/%v", store.reportedUser, telegram.messages)
 	}
 }
@@ -436,15 +437,45 @@ func TestReportNotifiesOnlyCurrentGroupModerator(t *testing.T) {
 			if store.reportedUser != 42 || len(store.outcome.Actions) > 0 {
 				t.Fatal("a report must only record the complaint")
 			}
-			if len(tg.recipients) == 0 || tg.recipients[len(tg.recipients)-1] != -100123 || (len(tg.recipients) == 2 && tg.recipients[0] == 91) != tc.send {
+			if store.outcome.Command == nil || len(store.outcome.Command.Replies) != 1 || store.outcome.Command.Replies[0].ChatID != -100123 {
+				t.Fatal("missing queued group receipt")
+			}
+			if len(tg.recipients) > 1 || (len(tg.recipients) == 1 && tg.recipients[0] == 91) != tc.send {
 				t.Fatalf("recipients %v", tg.recipients)
 			}
 			if tc.delivered && (!strings.Contains(tg.messages[0], "https://t.me/c/123/9") || strings.Contains(tg.messages[0], "reporter")) {
 				t.Fatal("expected a message link without the reporter ID")
 			}
-			if strings.Contains(tg.messages[len(tg.messages)-1], "передана") != tc.delivered {
+			if strings.Contains(store.outcome.Command.Replies[0].Text, "передана") != tc.delivered {
 				t.Fatal("incorrect delivery acknowledgment")
 			}
 		})
+	}
+}
+
+func TestReportRedeliveryDoesNotRepeatModeratorNotification(t *testing.T) {
+	for _, global := range []int64{0, -10099} {
+		store := &commandStoreStub{moderatorID: 91}
+		tg := &commandTelegramStub{statuses: map[int64]string{91: "administrator"}, failChat: -100123}
+		r, err := NewCommandRouter(store, tg, &fallbackStub{}, global, "AntiSpamBeeBot")
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := telegramEvent(`{"message":{"message_id":10,"from":{"id":1},"chat":{"id":-100123,"type":"supergroup"},"text":"/report","reply_to_message":{"message_id":9,"from":{"id":42}}}}`)
+		for range 2 {
+			if err := r.Process(context.Background(), event); err != nil {
+				t.Errorf("group delivery must be retried separately: %v", err)
+			}
+		}
+		recipient := global
+		if recipient == 0 {
+			recipient = 91
+		}
+		if len(tg.recipients) != 1 || tg.recipients[0] != recipient {
+			t.Errorf("expected a single alert, got %v", tg.recipients)
+		}
+		if len(store.commandCommits) != 1 || store.outcome.Command == nil || len(store.outcome.Command.Replies) != 1 || store.outcome.Command.Replies[0].ChatID != -100123 {
+			t.Error("group receipt must be queued once")
+		}
 	}
 }

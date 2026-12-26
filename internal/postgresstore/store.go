@@ -573,7 +573,8 @@ func setAllowlisted(
 	return nil
 }
 
-// RecordUserReport inserts one idempotent report per reporter and message.
+// RecordUserReport returns true only to the caller that inserted the report.
+// Concurrent or redelivered updates cannot both send the moderator alert.
 func (s *Store) RecordUserReport(
 	ctx context.Context,
 	tenantID string,
@@ -581,8 +582,8 @@ func (s *Store) RecordUserReport(
 	reporterUserID int64,
 	reportedUserID int64,
 	messageID int64,
-) error {
-	_, err := s.pool.Exec(ctx, `
+) (bool, error) {
+	result, err := s.pool.Exec(ctx, `
 		INSERT INTO user_reports (
 			tenant_id, chat_id, reporter_user_id, reported_user_id, message_id
 		)
@@ -590,9 +591,9 @@ func (s *Store) RecordUserReport(
 		ON CONFLICT (tenant_id, chat_id, reporter_user_id, message_id) DO NOTHING
 	`, tenantID, chatID, reporterUserID, reportedUserID, messageID)
 	if err != nil {
-		return fmt.Errorf("record user report: %w", err)
+		return false, fmt.Errorf("record user report: %w", err)
 	}
-	return nil
+	return result.RowsAffected() == 1, nil
 }
 
 // ModerationEventProcessed avoids repeating enrichment for committed decisions.
