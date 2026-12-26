@@ -82,7 +82,11 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	reasons = appendUnique(reasons, compactReasons...)
 	rules = append(rules, compactRules...)
 	discussion := IsAdDiscussion(content)
-	if deal := offeredDeal(combined, hasLink); deal != "" && !discussion {
+	// Preserve already-proven VPN invitations with an imperative and
+	// destination. A price, mention or implicit CTA still needs a model.
+	directVPN := hasLink && containsString(reasons, ReasonVPNPromotion) &&
+		containsOfferToken(normalize(combined), "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите")
+	if deal := offeredDeal(combined, hasLink); deal != "" && !discussion && !directVPN {
 		score = max(score, .95)
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation, deal)
 		rules = append(rules, "MESSAGE_AD_OFFER_"+deal)

@@ -518,7 +518,7 @@ func TestChannelPostRetainsHiddenLinksAndQuoteContext(t *testing.T) {
 	replies := []string{
 		`{"ok":true,"result":{"id":42,"type":"private","personal_chat":{"id":-100001}}}`,
 		`{"ok":true,"result":{"id":-100001,"type":"channel","username":"news"}}`,
-		`{"ok":true,"result":[{"text":"Бесплатный VPN","entities":[{"type":"text_link","url":"https://example.com/ref"}]},{"caption":"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс","caption_entities":[{"type":"blockquote","offset":0,"length":64}]}]}`,
+		`{"ok":true,"result":[{"text":"Бесплатный VPN","entities":[{"type":"text_link","url":"https://example.com/ref"}]},{"text":"Новости обновления","entities":[{"type":"text_link","url":"https://example.com/news?nsfw=false"}]},{"caption":"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс","caption_entities":[{"type":"blockquote","offset":0,"length":64}]}]}`,
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, replies[0])
@@ -534,7 +534,18 @@ func TestChannelPostRetainsHiddenLinksAndQuoteContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	posts := p.PersonalChannel.RecentPosts
-	if len(posts) != 2 || !strings.Contains(posts[0], "https://example.com/ref") || !detection.IsAdDiscussion(detection.MessageContent{Text: posts[1]}) {
+	if len(posts) != 3 || !detection.IsAdDiscussion(detection.MessageContent{Text: posts[2]}) {
 		t.Fatalf("incorrect post context: %q", posts)
+	}
+	if posts[0] != "Бесплатный VPN" || posts[1] != "Новости обновления" {
+		t.Error("hidden URL became post content")
+	}
+	signal := detection.NewAdvertisingChannelDetector().AnalyzeProhibited(p)
+	if signal.EvidenceCoverage > 0 {
+		t.Error("keywords in the URL became ban evidence")
+	}
+	offer := detection.NewProfileDetector().Analyze(p)
+	if offer.EvidenceExcerpt != "Бесплатный VPN" {
+		t.Error("lost the presence of the hidden link")
 	}
 }

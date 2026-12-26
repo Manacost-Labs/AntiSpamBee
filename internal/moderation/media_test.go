@@ -57,6 +57,10 @@ func TestPrivateMediaReviewUsesLocalTextOnly(t *testing.T) {
 		{"video", `"video":{"file_id":"f"}`},
 		{"video", `"video_note":{"file_id":"f"}`},
 		{"video", `"animation":{"file_id":"f"}`},
+		{"video", `"animation":{"file_id":"f"},"document":{"file_id":"f","mime_type":"image/gif"}`},
+		{"video", `"document":{"file_id":"f","mime_type":"image/gif"}`},
+		{"video", `"document":{"file_id":"f","mime_type":"video/mp4"}`},
+		{"audio", `"document":{"file_id":"f","mime_type":"audio/ogg"}`},
 		{"audio", `"voice":{"file_id":"f"}`},
 		{"audio", `"audio":{"file_id":"f"}`},
 		{"pdf", `"document":{"file_id":"f","mime_type":"application/pdf"}`},
@@ -88,7 +92,7 @@ func TestPrivateMediaReviewUsesLocalTextOnly(t *testing.T) {
 			if local.kind != tc.kind || local.id != "f" || out.QueueReview != input.review || len(out.Actions) > 0 || (input.fail && out.Decision.AuthorizedAction != ActionReview) {
 				t.Errorf("%s unexpected media route %q/%q card=%t decision=%s", tc.body, local.kind, local.id, out.QueueReview, out.Decision.AuthorizedAction)
 			}
-			if model.input.Message.OCRText != "" || (out.Evidence != nil && out.Evidence.Message.OCRText != "") {
+			if local.calls != 0 || len(model.input.Image) != 0 || model.input.Message.OCRText != "" || (out.Evidence != nil && out.Evidence.Message.OCRText != "") {
 				t.Fatal("private transcript stored or sent to external classifier")
 			}
 		}

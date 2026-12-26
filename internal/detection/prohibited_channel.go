@@ -44,7 +44,7 @@ func (d *AdvertisingChannelDetector) AnalyzeProhibited(profile Profile) Signal {
 		privateAdult := i > 0 && privateAdultChannelFunnel(text, channel)
 		adult := explicitAdultChannelContent(text) || privateAdult
 		if i > 0 {
-			post := d.analyzeChannelPost(text, channel)
+			post := d.analyzeChannelPost(text, channel, channel.PostHasLink(i-1))
 			adult = adult || (confirmedChannelOffer(text, post) && slices.Contains(post.ReasonCodes, ReasonAdultContent))
 		}
 		fraud := fraudulentChannelOffer(text)

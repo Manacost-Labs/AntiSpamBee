@@ -63,7 +63,14 @@ type PersonalChannel struct {
 	Username           string
 	Description        string
 	RecentPosts        []string
+	RecentPostHasLink  []bool   `json:",omitempty"`
 	RecentPostImageIDs []string `json:"-"`
+}
+
+// PostHasLink reports a Telegram text_link without treating the destination
+// as words from the author. Older snapshots have no link flags.
+func (c *PersonalChannel) PostHasLink(index int) bool {
+	return c != nil && index >= 0 && index < len(c.RecentPostHasLink) && c.RecentPostHasLink[index]
 }
 
 // ProfileDetector detects advertising hidden in a user's personal channel.
@@ -356,15 +363,19 @@ func profileCoverage(profile Profile) float64 {
 // post, an unrelated username or a channel title cannot complete a deal.
 func profileOffer(profile Profile) (string, []string) {
 	fields := []string{profile.Bio, profile.DisplayName}
-	if c := profile.PersonalChannel; c != nil {
+	c := profile.PersonalChannel
+	if c != nil {
 		fields = append(fields, c.Description, c.Title)
+	}
+	firstPost := len(fields)
+	if c != nil {
 		fields = append(fields, c.RecentPosts...)
 	}
-	for _, raw := range fields {
+	for i, raw := range fields {
 		if raw == "" || IsAdDiscussion(MessageContent{Text: raw}) {
 			continue
 		}
-		link := containsLikelyLink(raw)
+		link := containsLikelyLink(raw) || c.PostHasLink(i-firstPost)
 		reasons := []string{}
 		if deal := offeredDeal(raw, link); deal != "" {
 			reasons = []string{ReasonCommercialPromotion, deal}

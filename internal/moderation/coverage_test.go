@@ -72,6 +72,7 @@ func TestPaidOffersWithCheckedMessageEvidence(t *testing.T) {
 	for _, text := range []string{
 		"Быстрая работенка 5000 рублей",
 		"Быстрая работёнка 5.000 ₽",
+		"Быcтpaя paбoтeнкa 5000 рублей",
 		"Есть работёнка за 5 тысяч рублей. Пиши в лс",
 		"Простая подработка — 5000 в день @test_offer",
 		"Работёнка на пару часов, 5000 на руки. Кто готов?",
@@ -205,6 +206,47 @@ func TestGroupSenderChatGetsNoticeWithoutPunishingPlaceholder(t *testing.T) {
 		out := store.outcome
 		if len(out.Actions) > 0 || out.QueueReview != tc.expected || fetch.calls != 0 {
 			t.Errorf("sender %s queue=%t actions=%d profile calls=%d", tc.sender, out.QueueReview, len(out.Actions), fetch.calls)
+		}
+	}
+}
+
+func TestDirectVPNInviteKeepsLocalProof(t *testing.T) {
+	for _, text := range []string{"Бесплатный VPN, подключайся https://example.com", "Подключайся к нашему ВПН за 150 рублей в месяц https://example.com"} {
+		for _, tc := range []struct {
+			m    detection.MessageContent
+			want ActionType
+		}{
+			{detection.MessageContent{Text: text}, ActionDeleteMessage},
+			{detection.MessageContent{Text: text, Structured: true}, ActionReview},
+			{detection.MessageContent{Text: text, HasBlockquote: true}, ActionReview},
+			{detection.MessageContent{Text: "Мне в личку прислали: " + text}, ActionReview},
+		} {
+			signal := detection.NewMessageAdDetector().Analyze(tc.m)
+			d := NewDecisionEngine().Decide(DecisionInput{Target: ActionTarget{Kind: TargetMessage, UserID: 1}, HasMessageContent: true, Signals: []detection.Signal{signal}})
+			if d.AuthorizedAction != tc.want {
+				t.Errorf("%+v: got %s want %s", tc.m, d.AuthorizedAction, tc.want)
+			}
+		}
+	}
+}
+
+func TestQuotedQuestionsDoNotBecomeEndorsements(t *testing.T) {
+	failed := detection.Signal{Detector: detection.SemanticMessageDetector, Status: detection.StatusError}
+	yes := availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+	for _, text := range []string{"«Быстрая работенка 5000 рублей» — это нормально?", "‘Быстрая работенка 5000 рублей’ — это нормально?", "“Бесплатный VPN, подключайся https://example.com” — это нормально?", "\"Наш VPN, переходи на https://example.com\" — что думаете?"} {
+		for _, signal := range []detection.Signal{failed, yes} {
+			if got := coverageDecision(t, text, false, detection.Profile{}, signal, signal); len(got.Actions) != 0 {
+				t.Errorf("%q queued %s", text, got.Decision.AuthorizedAction)
+			}
+		}
+	}
+}
+
+func TestGameRatingsAreNotPayOffers(t *testing.T) {
+	for _, text := range []string{"Легкая работа, сегодня поднимаю 5к рейтинга в БГ. Пишите в ЛС", "Быстрая работенка, 5000 очков за вечер на полях сражений"} {
+		s := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
+		if isShortPitch(s) {
+			t.Errorf("rating treated as a paid pitch %q", text)
 		}
 	}
 }

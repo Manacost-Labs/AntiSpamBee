@@ -283,3 +283,15 @@ func TestChannelImageMustNotOverrideWarningCaption(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelLinkIsContextOnly(t *testing.T) {
+	sources := contentSources(detection.SemanticAdContent{Profile: detection.Profile{PersonalChannel: &detection.PersonalChannel{
+		RecentPosts: []string{"Новости обновления", "Подключайся к VPN"}, RecentPostHasLink: []bool{false, true},
+	}}})
+	if sources["channel_link_1"] != "" || sources["channel_link_2"] != "present" || sources["channel_post_2"] != "Подключайся к VPN" {
+		t.Fatal("link metadata changed post content or index")
+	}
+	if validContentEvidence(detection.SemanticProfileDetector, contentVerdict{Source: "channel_link_2", Evidence: "Подключайся к VPN"}, sources, nil) {
+		t.Error("mere hyperlink accepted as proof")
+	}
+}

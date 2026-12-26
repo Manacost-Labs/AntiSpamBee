@@ -62,6 +62,11 @@ func (attachment *ImageAttachment) BestImageFileID(maxBytes int64) string {
 	if id != "" {
 		return id
 	}
+	// Telegram also represents animations as documents for compatibility.
+	// Keep them out of the photo classifier and use local sampling only.
+	if kind, _ := attachment.LocalMedia(); kind != "" {
+		return ""
+	}
 	if file := attachment.Document; file != nil && strings.HasPrefix(strings.ToLower(file.MIMEType), "image/") &&
 		(maxBytes == 0 || file.FileSize <= maxBytes) {
 		return file.FileID
@@ -82,9 +87,6 @@ type ExtraMedia struct {
 func (a *ImageAttachment) LocalMedia() (kind, id string) {
 	if a == nil {
 		return "", ""
-	}
-	if a.Document != nil && strings.EqualFold(a.Document.MIMEType, "application/pdf") {
-		return "pdf", a.Document.FileID
 	}
 	for _, v := range []*ExtraMedia{a.Video, a.VideoNote, a.Animation} {
 		if v != nil {
@@ -107,6 +109,17 @@ func (a *ImageAttachment) LocalMedia() (kind, id string) {
 			return "sticker", v.Thumbnail.FileID
 		}
 		return "sticker", v.FileID
+	}
+	if doc := a.Document; doc != nil {
+		mime := strings.ToLower(doc.MIMEType)
+		switch {
+		case mime == "application/pdf":
+			return "pdf", doc.FileID
+		case mime == "image/gif" || strings.HasPrefix(mime, "video/"):
+			return "video", doc.FileID
+		case strings.HasPrefix(mime, "audio/"):
+			return "audio", doc.FileID
+		}
 	}
 	return "", ""
 }

@@ -98,6 +98,9 @@ func contentSources(input detection.SemanticAdContent) map[string]string {
 		add("channel_description", channel.Description)
 		for index, post := range channel.RecentPosts[:min(5, len(channel.RecentPosts))] {
 			add(fmt.Sprintf("channel_post_%d", index+1), post)
+			if channel.PostHasLink(index) {
+				add(fmt.Sprintf("channel_link_%d", index+1), "present")
+			}
 		}
 	}
 	return sources

@@ -23,6 +23,9 @@ func IsAdDiscussion(m MessageContent) bool {
 	}
 	raw := strings.Join([]string{m.Text, m.Caption, m.OCRText}, " ")
 	text := normalize(raw)
+	if strings.Contains(raw, "?") && strings.ContainsAny(raw, "«»“”„‘’\"") {
+		return true
+	}
 	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatedPitch.MatchString(text) ||
 		containsAny(text, "как пожаловаться", "пожалуйтесь", "типичный обман", "не покупайте", "это развод",
 			"это скам", "это не развод", "это не скам", "не ведитесь", "не нажимайте", "что за спам", "осторожно скам",
@@ -56,7 +59,11 @@ func offeredDeal(raw string, linked bool) string {
 			(price && containsAny(text, "месяц", "в год", "подключ", "тариф", "подписк"))) {
 		return ReasonVPNPromotion
 	}
-	quickJob := containsAny(text, "быстрая работа", "легкая работа", "несложная работа", "простая работа", "разовая работа", "быстрая подработка", "простая подработка", "легкая подработка", "срочная подработка", "работенка", "работенку", "работа на пару часов", "работа на вечер", "подработка на вечер", "быстрый заработок", "легкие деньги")
+	quickJob := containsAny(foldConfusables(text), "быстрая работа", "легкая работа", "несложная работа", "простая работа", "разовая работа", "быстрая подработка", "простая подработка", "легкая подработка", "срочная подработка", "работенка", "работенку", "работа на пару часов", "работа на вечер", "подработка на вечер", "быстрый заработок", "легкие деньги")
+	if quickJob && !rublePrice.MatchString(raw) && !quickPayment.MatchString(raw) &&
+		containsAny(text, "рейтинг", "ммр", "mmr", "турнир", "мурлок", "в бг", "полях сражений", "очков") {
+		return ""
+	}
 	periodOrPayout := containsAny(text, "в день", "за день", "на руки", "за смену", "за вечер", "за пару часов", "за час", "в неделю", "ежедневно")
 	if quickJob && (shortPayPattern.MatchString(raw) || quickPayment.MatchString(raw) || paidTask.MatchString(raw) && (contact || periodOrPayout)) {
 		return ReasonInformalJobOffer

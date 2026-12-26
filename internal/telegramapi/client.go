@@ -122,6 +122,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		return profile, fmt.Errorf("get Telegram personal channel messages: %w", err)
 	}
 
+	var hiddenLinks []bool
 	posts := make([]string, 0, len(messages))
 	var postImages []string
 	for _, message := range messages {
@@ -132,12 +133,12 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		if text == "" {
 			text = message.Caption
 		}
-		quoted := false
+		quoted, hiddenLink := false, false
 		for _, e := range append(message.Entities, message.CaptionEntities...) {
 			switch e.Type {
 			case "text_link":
 				if strings.HasPrefix(e.URL, "https://") || strings.HasPrefix(e.URL, "http://") {
-					text += " " + e.URL
+					hiddenLink = true
 				}
 			case "blockquote", "expandable_blockquote":
 				quoted = true
@@ -149,6 +150,12 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		// Keep media-only posts: omitting them could make a personal music/photo
 		// channel with one sponsored post look like an advertising-only channel.
 		posts = append(posts, text)
+		if hiddenLink {
+			for len(hiddenLinks) < len(posts)-1 {
+				hiddenLinks = append(hiddenLinks, false)
+			}
+			hiddenLinks = append(hiddenLinks, true)
+		}
 		if imageID := message.BestImageFileID(detection.MaxProfileImageBytes); imageID != "" {
 			for len(postImages) < len(posts)-1 {
 				postImages = append(postImages, "")
@@ -161,6 +168,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		Username:           firstNonEmpty(channel.Username, userChat.PersonalChat.Username),
 		Description:        channel.Description,
 		RecentPosts:        posts,
+		RecentPostHasLink:  hiddenLinks,
 		RecentPostImageIDs: postImages,
 	}
 	return profile, nil
