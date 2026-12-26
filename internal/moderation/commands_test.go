@@ -505,3 +505,15 @@ func TestGroupCommandsDoNotSwallowPromotionalText(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyboardOnCommandReachesContentScreen(t *testing.T) {
+	f := &fallbackStub{}
+	r, err := NewCommandRouter(&commandStoreStub{}, &commandTelegramStub{}, f, 0, "AntiSpamBeeBot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := telegramEvent(`{"message":{"message_id":19,"chat":{"type":"supergroup","id":-1001},"from":{"id":8},"text":"/help","reply_markup":{"inline_keyboard":[[{"text":"Быстрая работенка 5000 рублей","url":"https://example.com"}]]}}}`)
+	if err = r.Process(context.Background(), event); err != nil || f.calls != 1 {
+		t.Errorf("fallback count=%d, err=%v", f.calls, err)
+	}
+}

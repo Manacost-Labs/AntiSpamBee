@@ -117,7 +117,7 @@ func hasAdultChannelContext(value string) bool {
 }
 
 func possibleChannelPromotionWarning(value string) bool {
-	return IsPromotionWarning(value) || containsAny(normalize(value),
+	return IsAdDiscussion(MessageContent{Text: value}) || containsAny(normalize(value),
 		"разбор рекламы", "разбор мошен", "предупреждение", "цитирую", "цитата",
 		"пример рекламы", "не вступайте", "не подписывайтесь")
 }

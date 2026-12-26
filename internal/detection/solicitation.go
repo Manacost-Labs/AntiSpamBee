@@ -8,6 +8,7 @@ import (
 // Renderings like «V.Р.N» and «в п н» survive ordinary word splitting.
 // Require a transaction or direction to the advertiser in addition to the name.
 var (
+	quickPayment   = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:[1-9][0-9]{0,2}[.,][0-9]{3} *(?:₽|р|руб(?:лей|ля|ль)?)|[1-9][0-9]? *тыс(?:яч[аи]?)?)(?:$|[^\pL\pN])`)
 	vpnPriceHandle = regexp.MustCompile(`(?i)(?:^|_)vpn_?[1-9][0-9]{1,4}(?:rub|rubles|r)(?:_|$)`)
 	vpnSpelling    = regexp.MustCompile(`(?:[vν] [pр] ?n|[vν][pр] n|[vν][pр]n|в ?п ?н)(?:$| )`)
 	rublePrice     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])[1-9][0-9]{1,5}(?: [0-9]{3})?\s*(?:₽|р|руб(?:лей|ля|ль)?)(?:$|[^\pL\pN])`)
@@ -38,7 +39,7 @@ func IsAdDiscussion(m MessageContent) bool {
 		return true
 	}
 	if vpnSpelling.MatchString(text) {
-		return containsAny(text, "у кого", "у вас", "у меня", "как подключ", "как установ", "как скачать", "подскажите", "посоветуйте", "кто пробовал", "кто пользуется", "кто нибудь", "какой впн", "какой vpn", "не работает", "не подключается", "перестал работать", "кто еще", "работает ли")
+		return containsAny(text, "у кого", "кто платит", "стоит ли", "кто может помочь", "как подключ", "как установ", "как скачать", "подскажите", "посоветуйте", "кто пробовал", "кто пользуется", "кто нибудь", "какой впн", "какой vpn", "не работает", "не подключается", "перестал работать", "кто еще", "работает ли", "еще работает", "у меня перестал", "помогите настроить", "у вас работает")
 	}
 	return false
 }
@@ -48,16 +49,24 @@ func IsAdDiscussion(m MessageContent) bool {
 func offeredDeal(raw string, linked bool) string {
 	raw = strings.Join(strings.Fields(invisibleSeparators.Replace(raw)), " ")
 	text := normalize(raw)
-	contact := linked || compactOfferContactPattern.MatchString(raw) || containsAny(text, "в лс", "в лич", "в директ", "напиши мне", "пишите мне", "связь со мной", "ссылка в профиле", "в шапке профиля", "в описании профиля", "подробности в профиле", "ссылка в био")
+	contact := linked || compactOfferContactPattern.MatchString(raw) || containsAny(text, "в лс", "в лич", "в директ", "напиши мне", "пишите мне", "связь со мной", "ссылка в профиле", "по ссылке в профиле", "в шапке профиля", "в описании профиля", "подробности в профиле", "ссылка в био")
 	price := rublePrice.MatchString(raw)
 	if vpnSpelling.MatchString(text) &&
-		((contact && (price || containsAny(text, "подключ", "пробн", "бесплатн", "без лимит", "без огранич", "без блокиров", "установи", "без рекламы", "наш vpn", "безлимит", "мой впн", "мой vpn", "стабильный", "быстрый"))) ||
-			(price && containsAny(text, "за месяц", "в месяц", "в год", "на месяц", "подключ", "тариф", "подписк"))) {
+		((contact && (price || containsAny(text, "подключ", "пробн", "бесплатн", "без лимит", "без огранич", "без блокиров", "установи", "без рекламы", "наш vpn", "безлимит", "мой впн", "мой vpn", "стабильный", "быстрый", "премиум", "раздаю ключи", "забирай"))) ||
+			(price && containsAny(text, "месяц", "в год", "подключ", "тариф", "подписк"))) {
 		return ReasonVPNPromotion
 	}
-	quickJob := containsAny(text, "быстрая работа", "легкая работа", "несложная работа", "простая работа", "разовая работа", "быстрая подработка", "легкая подработка", "срочная подработка", "работенка", "работенку", "работа на пару часов", "работа на вечер", "подработка на вечер", "быстрый заработок", "легкие деньги")
-	if (quickJob && shortPayPattern.MatchString(raw)) ||
-		(contact && paidTask.MatchString(raw) && containsAny(text, "плачу за отзывы", "оплата за отзывы", "платим за отзывы", "ищу курьера", "ищем курьера", "нужен курьер", "нужны курьеры", "плачу за лайки", "плачу за подписки")) ||
+	quickJob := containsAny(text, "быстрая работа", "легкая работа", "несложная работа", "простая работа", "разовая работа", "быстрая подработка", "простая подработка", "легкая подработка", "срочная подработка", "работенка", "работенку", "работа на пару часов", "работа на вечер", "подработка на вечер", "быстрый заработок", "легкие деньги")
+	periodOrPayout := containsAny(text, "в день", "за день", "на руки", "за смену", "за вечер", "за пару часов", "за час", "в неделю", "ежедневно")
+	if quickJob && (shortPayPattern.MatchString(raw) || quickPayment.MatchString(raw) || paidTask.MatchString(raw) && (contact || periodOrPayout)) {
+		return ReasonInformalJobOffer
+	}
+	if contact && (shortPayPattern.MatchString(raw) || paidTask.MatchString(raw) || quickPayment.MatchString(raw)) &&
+		(containsAny(text, "заработок от", "зарабатывай", "подработка", "заработай", "оплата от", "доход от") && periodOrPayout ||
+			containsAny(text, "работа на", "работа всего", "работы на") && containsAny(text, "оплата", "платим", "выплата", "плачу")) {
+		return ReasonInformalJobOffer
+	}
+	if (contact && paidTask.MatchString(raw) && containsAny(text, "плачу за отзывы", "оплата за отзывы", "платим за отзывы", "ищу курьера", "ищем курьера", "нужен курьер", "нужны курьеры", "плачу за лайки", "плачу за подписки")) ||
 		(contact && containsAny(text, "hiring now", "work from home", "working from home") && containsAny(text, "earn", "daily pay") && compactOfferPricePattern.MatchString(raw)) {
 		return ReasonInformalJobOffer
 	}

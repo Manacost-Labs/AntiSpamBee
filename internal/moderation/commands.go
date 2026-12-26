@@ -294,12 +294,13 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 	}
 	var update struct {
 		Message *struct {
-			MessageID      int64  `json:"message_id"`
-			Text           string `json:"text"`
-			From           *user  `json:"from"`
-			Chat           *chat  `json:"chat"`
-			SenderChat     *chat  `json:"sender_chat"`
-			ReplyToMessage *reply `json:"reply_to_message"`
+			MessageID      int64           `json:"message_id"`
+			Text           string          `json:"text"`
+			From           *user           `json:"from"`
+			Chat           *chat           `json:"chat"`
+			SenderChat     *chat           `json:"sender_chat"`
+			ReplyToMessage *reply          `json:"reply_to_message"`
+			Markup         json.RawMessage `json:"reply_markup"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(payload, &update) != nil || update.Message == nil || update.Message.Chat == nil {
@@ -323,6 +324,9 @@ func parseCommand(payload json.RawMessage) (parsedCommand, bool) {
 	}
 	// Group commands accept only the documented arguments. A command prefix
 	// must not let a public ad skip moderation or execute an admin action.
+	if update.Message.Chat.Type != "private" && len(update.Message.Markup) > 0 {
+		return parsedCommand{}, false
+	}
 	if update.Message.Chat.Type != "private" && len(fields) > 1 {
 		if len(fields) != 2 {
 			return parsedCommand{}, false

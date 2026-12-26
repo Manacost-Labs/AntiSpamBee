@@ -43,6 +43,9 @@ func TestAdDiscussionsNeverQueueEnforcement(t *testing.T) {
 		{"Где можно найти каталог карт Hearthstone? Я смотрю тут https://example.com/cards", false},
 		{"У кого-нибудь работает бесплатный VPN по этой ссылке? https://example.com", false},
 		{"Как подключить VPN для игры? https://example.com", false},
+		{"Бесплатный VPN ещё работает? https://example.com", false},
+		{"Кто может помочь установить VPN? https://example.com", false},
+		{"Кто платит за VPN 99р/месяц? Стоит ли брать?", false},
 		{"В личку пришло: «Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс». Это скам?", false},
 		{"В ЛС написали: «Продам аккаунт за 5000 рублей, пишите в ЛС». Это развод?", false},
 		{"В ЛС написали: «Займ без отказа за 5 минут, оформить сейчас». Скам?", false},
@@ -68,6 +71,17 @@ func TestAdDiscussionsNeverQueueEnforcement(t *testing.T) {
 func TestPaidOffersWithCheckedMessageEvidence(t *testing.T) {
 	for _, text := range []string{
 		"Быстрая работенка 5000 рублей",
+		"Быстрая работёнка 5.000 ₽",
+		"Есть работёнка за 5 тысяч рублей. Пиши в лс",
+		"Простая подработка — 5000 в день @test_offer",
+		"Работёнка на пару часов, 5000 на руки. Кто готов?",
+		"Работа на 2 часа. Оплата 5000р. @test_offer",
+		"Заработок от 5000 в день, пиши в личку",
+		"Быстрый V.P.N от 99₽/месяц, подключить можно у меня @vpn_test",
+		"VPN 99р/месяц",
+		"Премиум ВПН, забирай по ссылке в профиле",
+		"Раздаю ключи от впн, пиши в личку",
+		"Легкая подработка 5 000 рублей, подробности в профиле",
 		"Быстрая работёнка, 5 000 ₽ за вечер. Пиши в лс",
 		"Лёгкая подработка, от 5000р. Подробности в личку",
 		"Есть работёнка на пару часов, 5000 руб, пишите мне",
@@ -164,6 +178,9 @@ func TestPublicNameOfferIsReviewedWithoutSendingOrdinaryNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := store.outcome
+		if model.input.Profile.DisplayName != "" {
+			t.Fatal("display name passed to the content model")
+		}
 		if out.QueueReview != tc.want || len(out.Actions) > 0 {
 			t.Errorf("%s reviewed=%v decision=%s", tc.first, out.QueueReview, out.Decision.AuthorizedAction)
 		}
