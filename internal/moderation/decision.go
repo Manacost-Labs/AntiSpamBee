@@ -48,7 +48,7 @@ const (
 	ReasonConfirmedAdultAdvertisingChannel = detection.ReasonConfirmedAdultAdvertisingChannel
 	ReasonConfirmedAdultChannel            = detection.ReasonConfirmedAdultChannel
 	ReasonConfirmedFraudChannel            = detection.ReasonConfirmedFraudChannel
-	DecisionPolicyVersion                  = "message-evidence-v13"
+	DecisionPolicyVersion                  = "message-evidence-v14"
 )
 
 // ActionTarget contains stable Telegram identifiers needed by an action worker.
@@ -119,9 +119,9 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		AuthorizedAction:    ActionAllow,
 		AuthorizationReason: ReasonBelowActionThreshold,
 	}
-	hasMessageEvidence := false
+	shortPitchSupported := false
 	hasAdvertisingChannelEvidence := false
-	var messageEvidence, channelEvidence, banEvidence *detection.Signal
+	var messageEvidence, shortEvidence, channelEvidence, banEvidence *detection.Signal
 	for _, signal := range input.Signals {
 		if signal.Status != detection.StatusAvailable || signal.Score == nil ||
 			signal.Confidence == nil {
@@ -129,6 +129,13 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		}
 		if !unitInterval(*signal.Score) || !unitInterval(*signal.Confidence) || !unitInterval(signal.EvidenceCoverage) {
 			continue
+		}
+		// Jev reports the probability of advertising separately from its
+		// confidence in the category. A high risk with a verified passage can
+		// corroborate a local pitch even when the exact category is less certain.
+		if signal.Detector == "model.jev_advertising" && *signal.Score >= .95 &&
+			*signal.Confidence >= .60 && signal.EvidenceCoverage >= .50 {
+			shortPitchSupported = true
 		}
 		isModel := strings.HasPrefix(signal.Detector, "model.")
 		candidateScore := *signal.Score
@@ -142,8 +149,14 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		}
 		if (strings.HasPrefix(signal.Detector, "message.") || signal.Detector == "model.jev_advertising" || signal.Detector == detection.SemanticMessageDetector) &&
 			*signal.Score >= .90 && *signal.Confidence >= .90 && signal.EvidenceCoverage >= .50 {
-			hasMessageEvidence = true
-			messageEvidence = preferEvidence(messageEvidence, signal)
+			if isShortPitch(signal) {
+				shortEvidence = preferEvidence(shortEvidence, signal)
+			} else {
+				if signal.Detector == detection.SemanticMessageDetector || signal.Detector == "model.jev_advertising" {
+					shortPitchSupported = true
+				}
+				messageEvidence = preferEvidence(messageEvidence, signal)
+			}
 		}
 		if (signal.Detector == detection.AdvertisingChannelDetectorName || signal.Detector == detection.SemanticProfileDetector) &&
 			*signal.Score >= .90 && *signal.Confidence >= .90 && signal.EvidenceCoverage >= .50 &&
@@ -162,6 +175,11 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 				slices.Contains(signal.ReasonCodes, detection.ReasonConfirmedFraudChannel)) {
 			banEvidence = preferEvidence(banEvidence, signal)
 		}
+	}
+	// Resolve provisional matches only after seeing every signal. An unsupported
+	// pitch must not displace independent message or STRICT channel evidence.
+	if shortEvidence != nil && shortPitchSupported && !slices.ContainsFunc(input.Signals, clearMessageVerdict) {
+		messageEvidence = preferEvidence(messageEvidence, *shortEvidence)
 	}
 	// Confidence and coverage must come from evidence that can authorize this
 	// action. An unrelated profile signal must not suppress a confirmed offer.
@@ -226,7 +244,7 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		return decision
 	}
 	if input.Target.Kind == TargetMessage && input.AllowAdvertisingChannelDeletion &&
-		hasAdvertisingChannelEvidence && (!input.HasMessageContent || !hasMessageEvidence) {
+		hasAdvertisingChannelEvidence && (!input.HasMessageContent || messageEvidence == nil) {
 		decision.RecommendedAction = ActionDeleteMessage
 		decision.AuthorizedAction = ActionDeleteMessage
 		decision.AuthorizationReason = ReasonConfirmedAdvertisingChannel
@@ -235,10 +253,13 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		}
 		return decision
 	}
-	if input.Target.Kind != TargetMessage || !input.HasMessageContent || !hasMessageEvidence {
+	if input.Target.Kind != TargetMessage || !input.HasMessageContent || messageEvidence == nil {
 		decision.RecommendedAction = ActionReview
 		decision.AuthorizedAction = ActionReview
 		decision.AuthorizationReason = ReasonMessageEvidenceRequired
+		if shortEvidence != nil && input.Target.Kind == TargetMessage && input.HasMessageContent {
+			decision.AuthorizationReason = ReasonAdvertisingNotConfirmed
+		}
 		return decision
 	}
 	decision.RecommendedAction = recommendedAction(decision.RiskScore, input.Target.Kind)
@@ -248,6 +269,18 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		decision.AuthorizationReason = ReasonNoActionableTarget
 	}
 	return decision
+}
+
+func isShortPitch(s detection.Signal) bool {
+	return s.Detector == "message.commercial_promotion" && slices.Contains(s.ReasonCodes, detection.ReasonShortSolicitation)
+}
+
+// A benign classification has no positive evidence passage. Distinguish it
+// from missing scores, provider errors, profile verdicts and uncertain results.
+func clearMessageVerdict(s detection.Signal) bool {
+	return (s.Detector == detection.SemanticMessageDetector || s.Detector == "model.jev_advertising") &&
+		s.Status == detection.StatusAvailable && s.Score != nil && *s.Score >= 0 && *s.Score <= .10 &&
+		s.Confidence != nil && unitInterval(*s.Confidence)
 }
 
 func preferEvidence(current *detection.Signal, candidate detection.Signal) *detection.Signal {

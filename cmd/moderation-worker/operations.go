@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"antispambee/internal/postgresstore"
@@ -33,16 +34,37 @@ func operationalAlerts(queueSlow, queueUnavailable bool, stats postgresstore.Ope
 	return alerts
 }
 
-func monitorOperations(ctx context.Context, chatID int64, consumer jetstream.Consumer, store *postgresstore.Store, telegram *telegramapi.Client, metrics *workerMetrics) {
+type operationsGroup struct {
+	chatID           int64
+	seenModelRetries uint64
+}
+
+func monitorOperations(ctx context.Context, chatIDs []int64, consumer jetstream.Consumer, store *postgresstore.Store, telegram *telegramapi.Client, metrics *workerMetrics) {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
+	monitorOperationTicks(ctx, ticker.C, chatIDs, consumer, func(poll context.Context, group *operationsGroup, slow, unavailable bool) {
+		group.report(poll, slow, unavailable, store, telegram, metrics)
+	})
+}
+
+// Info updates the client's consumer cache. Only this loop may sample it.
+// Reports run concurrently across groups, but never overlap for one group.
+func monitorOperationTicks(ctx context.Context, ticks <-chan time.Time, chatIDs []int64, consumer jetstream.Consumer,
+	report func(context.Context, *operationsGroup, bool, bool),
+) {
+	groups := make([]operationsGroup, len(chatIDs))
+	for i, id := range chatIDs {
+		groups[i].chatID = id
+	}
 	var slowSamples, unavailableSamples int
-	var seenModelRetries uint64
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case _, ok := <-ticks:
+			if !ok || ctx.Err() != nil {
+				return
+			}
 		}
 		poll, cancel := context.WithTimeout(ctx, 12*time.Second)
 		readQueue, cancelQueue := context.WithTimeout(poll, 2*time.Second)
@@ -59,48 +81,58 @@ func monitorOperations(ctx context.Context, chatID int64, consumer jetstream.Con
 				slowSamples = 0
 			}
 		}
-		stats, err := store.OperationsStatus(poll, chatID)
-		if err != nil {
-			slog.Warn("moderation operation status unavailable")
-			cancel()
-			continue
+		var reports sync.WaitGroup
+		for i := range groups {
+			reports.Add(1)
+			go func() {
+				defer reports.Done()
+				report(poll, &groups[i], slowSamples >= 2, unavailableSamples >= 2)
+			}()
 		}
-		modelRetries := metrics.modelRetries.Load()
-		alerts := operationalAlerts(slowSamples >= 2, unavailableSamples >= 2, stats, modelRetries-seenModelRetries)
-		if stats.ModeratorID == 0 || len(alerts) == 0 {
-			cancel()
-			continue
-		}
-		status, err := telegram.GetChatMemberStatus(poll, chatID, stats.ModeratorID)
-		if err != nil || (status != "administrator" && status != "creator") {
-			cancel()
-			continue
-		}
-		for _, alert := range alerts {
-			reservedUntil, err := store.ReserveOperationsAlert(poll, chatID, alert.kind, 15*time.Minute)
-			if err != nil {
-				slog.Warn("cannot reserve moderation operation alert", "kind", alert.kind)
-				continue
-			}
-			if reservedUntil.IsZero() {
-				continue
-			}
-			err = telegram.SendMessage(poll, stats.ModeratorID, "AntiSpamBee · "+alert.text)
-			if err == nil {
-				if alert.kind == "classification" {
-					seenModelRetries = modelRetries
-				}
-				continue
-			}
-			var apiErr *telegramapi.APIError
-			if errors.As(err, &apiErr) && apiErr.ErrorCode == 429 {
-				delay := max(time.Minute, apiErr.RetryAfter)
-				if err := store.RescheduleOperationsAlert(poll, chatID, alert.kind, reservedUntil, delay); err != nil {
-					slog.Warn("cannot reschedule moderation operation alert", "kind", alert.kind)
-				}
-			}
-			slog.Warn("cannot deliver moderation operation alert", "kind", alert.kind)
-		}
+		reports.Wait()
 		cancel()
+	}
+}
+
+func (group *operationsGroup) report(poll context.Context, slow, unavailable bool, store *postgresstore.Store, telegram *telegramapi.Client, metrics *workerMetrics) {
+	chatID := group.chatID
+	stats, err := store.OperationsStatus(poll, chatID)
+	if err != nil {
+		slog.Warn("moderation operation status unavailable")
+		return
+	}
+	modelRetries := metrics.modelRetries.Load()
+	alerts := operationalAlerts(slow, unavailable, stats, modelRetries-group.seenModelRetries)
+	if stats.ModeratorID == 0 || len(alerts) == 0 {
+		return
+	}
+	status, err := telegram.GetChatMemberStatus(poll, chatID, stats.ModeratorID)
+	if err != nil || (status != "administrator" && status != "creator") {
+		return
+	}
+	for _, alert := range alerts {
+		reservedUntil, err := store.ReserveOperationsAlert(poll, chatID, alert.kind, 15*time.Minute)
+		if err != nil {
+			slog.Warn("cannot reserve moderation operation alert", "kind", alert.kind)
+			continue
+		}
+		if reservedUntil.IsZero() {
+			continue
+		}
+		err = telegram.SendMessage(poll, stats.ModeratorID, "AntiSpamBee · "+alert.text)
+		if err == nil {
+			if alert.kind == "classification" {
+				group.seenModelRetries = modelRetries
+			}
+			continue
+		}
+		var apiErr *telegramapi.APIError
+		if errors.As(err, &apiErr) && apiErr.ErrorCode == 429 {
+			delay := max(time.Minute, apiErr.RetryAfter)
+			if err := store.RescheduleOperationsAlert(poll, chatID, alert.kind, reservedUntil, delay); err != nil {
+				slog.Warn("cannot reschedule moderation operation alert", "kind", alert.kind)
+			}
+		}
+		slog.Warn("cannot deliver moderation operation alert", "kind", alert.kind)
 	}
 }

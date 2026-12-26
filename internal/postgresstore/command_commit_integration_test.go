@@ -225,3 +225,66 @@ func TestCommandReplyLeaseRecoveryFencesOldAttempt(t *testing.T) {
 		t.Fatalf("sent reply payload retained: %s", payload)
 	}
 }
+
+type reportTelegramStub struct {
+	alerts        int
+	groupAttempts int
+}
+
+func (s *reportTelegramStub) SendMessage(_ context.Context, id int64, _ string) error {
+	if id == -100123 {
+		s.groupAttempts++
+		return context.DeadlineExceeded
+	}
+	s.alerts++
+	return nil
+}
+func (*reportTelegramStub) GetChatMemberStatus(context.Context, int64, int64) (string, error) {
+	return "administrator", nil
+}
+func (*reportTelegramStub) GetChatTitle(context.Context, int64) (string, error) { return "", nil }
+func (*reportTelegramStub) SendMessageWithURLButton(context.Context, int64, string, string, string) error {
+	return nil
+}
+func (*reportTelegramStub) Process(context.Context, events.TelegramUpdate) error {
+	return context.Canceled
+}
+
+func TestReportRedeliveryQueuesOnlyOneGroupReceipt(t *testing.T) {
+	ctx := context.Background()
+	store, pool := commandTestStore(t)
+	event := commandTestEvent(t, 910061)
+	event.Payload = []byte(`{"message":{"message_id":10,"from":{"id":1},"chat":{"id":-100123,"type":"supergroup"},"text":"/report","reply_to_message":{"message_id":9,"from":{"id":42}}}}`)
+	if _, err := pool.Exec(ctx, "DELETE FROM moderation_events WHERE event_id=$1", event.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM user_reports WHERE tenant_id=$1 AND chat_id=-100123 AND reporter_user_id=1 AND message_id=9", event.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetCommunityModerator(ctx, event.TenantID, -100123, 91); err != nil {
+		t.Fatal(err)
+	}
+	tg := &reportTelegramStub{}
+	router, err := moderation.NewCommandRouter(store, tg, tg, 0, "AntiSpamBeeBot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately replay even without JetStream's processed-event shortcut.
+	for range 2 {
+		if err := router.Process(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tg.alerts != 1 || tg.groupAttempts != 0 {
+		t.Fatalf("alerts=%d inline receipts=%d", tg.alerts, tg.groupAttempts)
+	}
+	processed, err := store.ModerationEventProcessed(ctx, event)
+	if err != nil || !processed {
+		t.Fatalf("processed=%v err=%v", processed, err)
+	}
+	var receipts int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM moderation_command_reply_outbox
+ WHERE event_id=$1 AND payload->>'chat_id'='-100123' AND payload->>'text' LIKE '%передана%' AND status='PENDING'`, event.EventID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("receipts=%d err=%v", receipts, err)
+	}
+}

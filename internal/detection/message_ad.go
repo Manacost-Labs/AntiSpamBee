@@ -24,11 +24,12 @@ const (
 
 // MessageContent is the Telegram message content available to text detectors.
 type MessageContent struct {
-	Text    string
-	Caption string
-	OCRText string
-	HasLink bool
-	URLs    []string
+	Text          string
+	Caption       string
+	OCRText       string
+	HasLink       bool
+	HasBlockquote bool `json:",omitempty"`
+	URLs          []string
 }
 
 // MessageAdDetector detects prohibited commercial promotion in messages.
@@ -50,7 +51,7 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	base := Signal{
 		SchemaVersion:   "1",
 		Detector:        "message.commercial_promotion",
-		DetectorVersion: "message-ad-v6",
+		DetectorVersion: "message-ad-v7",
 		Category:        "spam.advertising",
 		ReasonCodes:     []string{},
 		MatchedRules:    []string{},
@@ -79,6 +80,11 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	}
 	reasons = appendUnique(reasons, compactReasons...)
 	rules = append(rules, compactRules...)
+	if score < .90 && !content.HasBlockquote && shortSolicitation(combined, hasLink) {
+		score = .95
+		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation)
+		rules = append(rules, "MESSAGE_AD_SHORT_SOLICITATION")
+	}
 	confidence := 0.92
 	base.Status = StatusAvailable
 	base.EvidenceCoverage = 1

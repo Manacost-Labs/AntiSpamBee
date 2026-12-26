@@ -3,6 +3,7 @@ package moderation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"antispambee/internal/detection"
@@ -18,14 +19,14 @@ func WithAdvertisingAutoban(chatID int64, verifier contentAdAnalyzer) ProcessorO
 		if chatID >= 0 || verifier == nil {
 			return fmt.Errorf("advertising autoban requires a group and a verifier")
 		}
-		processor.advertisingBanChat = chatID
+		processor.advertisingBanChats = append(processor.advertisingBanChats, chatID)
 		processor.banVerifier = verifier
 		return nil
 	}
 }
 
 func (p *Processor) verifyAdvertisingAction(ctx context.Context, decision Decision, input DecisionInput, content *detection.SemanticAdContent) (Decision, []detection.Signal) {
-	if p.banVerifier == nil || input.Target.ChatID != p.advertisingBanChat ||
+	if p.banVerifier == nil || !slices.Contains(p.advertisingBanChats, input.Target.ChatID) ||
 		input.Target.Kind != TargetMessage || input.Target.UserID <= 0 || decision.AuthorizedAction != ActionDeleteMessage {
 		return decision, nil
 	}
@@ -33,13 +34,25 @@ func (p *Processor) verifyAdvertisingAction(ctx context.Context, decision Decisi
 	// Check whether local evidence is sufficient without the model.
 	check := input
 	check.Signals = make([]detection.Signal, 0, len(input.Signals))
+	shortOffer := false
+	primaryConfirmed := false
 	for _, signal := range input.Signals {
+		if isShortPitch(signal) {
+			shortOffer = decision.AuthorizationReason == ReasonLikelyAdvertising
+			continue
+		}
+		if signal.Detector == detection.SemanticMessageDetector {
+			model := input
+			model.Signals = []detection.Signal{signal}
+			primaryConfirmed = p.decisions.Decide(model).AuthorizedAction == ActionDeleteMessage
+		}
 		if !strings.HasPrefix(signal.Detector, "model.") {
 			check.Signals = append(check.Signals, signal)
 		}
 	}
 	localAction := p.decisions.Decide(check).AuthorizedAction
-	accepted := localAction == ActionDeleteMessage || localAction == ActionBanUser
+	localProof := localAction == ActionDeleteMessage || localAction == ActionBanUser
+	accepted := localProof
 	var confirmation []detection.Signal
 	if !accepted && content != nil {
 		expectedDetector := detection.SemanticMessageDetector
@@ -56,6 +69,15 @@ func (p *Processor) verifyAdvertisingAction(ctx context.Context, decision Decisi
 		accepted = p.decisions.Decide(check).AuthorizedAction == ActionDeleteMessage
 		for i := range confirmation {
 			confirmation[i].Detector += ".ban_confirmation"
+		}
+	}
+	// A message verifier can veto a Jev fallback just as it can veto the
+	// primary model. Jev plus a short rule can delete but never authorize a ban.
+	if shortOffer && !localProof {
+		if slices.ContainsFunc(check.Signals, clearMessageVerdict) {
+			accepted = false
+		} else if !primaryConfirmed || !accepted {
+			return decision, confirmation
 		}
 	}
 	if !accepted {

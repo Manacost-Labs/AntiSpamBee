@@ -52,9 +52,10 @@ func (s *commandStoreStub) RecordTerminal(_ context.Context, event events.Telegr
 	}
 	return nil
 }
-func (s *commandStoreStub) RecordUserReport(_ context.Context, _ string, chatID, reporterID, reportedID, messageID int64) error {
+func (s *commandStoreStub) RecordUserReport(_ context.Context, _ string, chatID, reporterID, reportedID, messageID int64) (bool, error) {
+	inserted := s.reportedUser == 0
 	s.reportedUser = reportedID
-	return nil
+	return inserted, nil
 }
 func (s *commandStoreStub) SetCommunityProtection(_ context.Context, _ string, _ int64, level string) error {
 	s.policyLevel = level
@@ -80,7 +81,7 @@ func (s *commandStoreStub) SetAllowlisted(_ context.Context, _ string, _ int64, 
 	return nil
 }
 func (s *commandStoreStub) GetCommunityPolicy(context.Context, string, int64, int64) (CommunityPolicy, error) {
-	return CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true}, nil
+	return CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: s.moderatorID}, nil
 }
 func (s *commandStoreStub) ListCommunityPoliciesForModerator(context.Context, string, int64) ([]CommunityPolicy, error) {
 	return s.personalPolicies, nil
@@ -95,6 +96,8 @@ type commandTelegramStub struct {
 	statuses   map[int64]string
 	chatTitles map[int64]string
 	messages   []string
+	recipients []int64
+	failChat   int64
 	buttonText string
 	buttonURL  string
 }
@@ -108,7 +111,11 @@ func (t *commandTelegramStub) GetChatMemberStatus(_ context.Context, _ int64, us
 func (t *commandTelegramStub) GetChatTitle(_ context.Context, chatID int64) (string, error) {
 	return t.chatTitles[chatID], nil
 }
-func (t *commandTelegramStub) SendMessage(_ context.Context, _ int64, message string) error {
+func (t *commandTelegramStub) SendMessage(_ context.Context, chatID int64, message string) error {
+	t.recipients = append(t.recipients, chatID)
+	if chatID == t.failChat {
+		return context.DeadlineExceeded
+	}
 	t.messages = append(t.messages, message)
 	return nil
 }
@@ -153,7 +160,7 @@ func TestCommandRouterRecordsUserReport(t *testing.T) {
 	if err := router.Process(context.Background(), event); err != nil {
 		t.Fatal(err)
 	}
-	if store.reportedUser != 42 || len(telegram.messages) != 2 {
+	if store.reportedUser != 42 || len(telegram.messages) != 1 || telegram.recipients[0] != -10099 || store.outcome.Command == nil || len(store.outcome.Command.Replies) != 1 || store.outcome.Command.Replies[0].ChatID != -1001 {
 		t.Fatalf("reported user/messages = %d/%v", store.reportedUser, telegram.messages)
 	}
 }
@@ -401,5 +408,74 @@ func TestCommandRouterRejectsUnsafeBotUsername(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("NewCommandRouter() accepted an unsafe bot username")
+	}
+}
+
+func TestReportNotifiesOnlyCurrentGroupModerator(t *testing.T) {
+	for _, tc := range []struct {
+		name, status    string
+		bound, fail     int64
+		send, delivered bool
+	}{
+		{"linked", "administrator", 91, 0, true, true},
+		{"creator", "creator", 91, 0, true, true},
+		{"removed", "member", 91, 0, false, false},
+		{"not linked", "", 0, 0, false, false},
+		{"private messages blocked", "administrator", 91, 91, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &commandStoreStub{moderatorID: tc.bound}
+			tg := &commandTelegramStub{statuses: map[int64]string{91: tc.status}, failChat: tc.fail}
+			r, err := NewCommandRouter(store, tg, &fallbackStub{}, 0, "AntiSpamBeeBot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := telegramEvent(`{"message":{"message_id":10,"from":{"id":1},"chat":{"id":-100123,"type":"supergroup"},"text":"/report","reply_to_message":{"message_id":9,"from":{"id":42}}}}`)
+			if err := r.Process(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			if store.reportedUser != 42 || len(store.outcome.Actions) > 0 {
+				t.Fatal("a report must only record the complaint")
+			}
+			if store.outcome.Command == nil || len(store.outcome.Command.Replies) != 1 || store.outcome.Command.Replies[0].ChatID != -100123 {
+				t.Fatal("missing queued group receipt")
+			}
+			if len(tg.recipients) > 1 || (len(tg.recipients) == 1 && tg.recipients[0] == 91) != tc.send {
+				t.Fatalf("recipients %v", tg.recipients)
+			}
+			if tc.delivered && (!strings.Contains(tg.messages[0], "https://t.me/c/123/9") || strings.Contains(tg.messages[0], "reporter")) {
+				t.Fatal("expected a message link without the reporter ID")
+			}
+			if strings.Contains(store.outcome.Command.Replies[0].Text, "передана") != tc.delivered {
+				t.Fatal("incorrect delivery acknowledgment")
+			}
+		})
+	}
+}
+
+func TestReportRedeliveryDoesNotRepeatModeratorNotification(t *testing.T) {
+	for _, global := range []int64{0, -10099} {
+		store := &commandStoreStub{moderatorID: 91}
+		tg := &commandTelegramStub{statuses: map[int64]string{91: "administrator"}, failChat: -100123}
+		r, err := NewCommandRouter(store, tg, &fallbackStub{}, global, "AntiSpamBeeBot")
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := telegramEvent(`{"message":{"message_id":10,"from":{"id":1},"chat":{"id":-100123,"type":"supergroup"},"text":"/report","reply_to_message":{"message_id":9,"from":{"id":42}}}}`)
+		for range 2 {
+			if err := r.Process(context.Background(), event); err != nil {
+				t.Errorf("group delivery must be retried separately: %v", err)
+			}
+		}
+		recipient := global
+		if recipient == 0 {
+			recipient = 91
+		}
+		if len(tg.recipients) != 1 || tg.recipients[0] != recipient {
+			t.Errorf("expected a single alert, got %v", tg.recipients)
+		}
+		if len(store.commandCommits) != 1 || store.outcome.Command == nil || len(store.outcome.Command.Replies) != 1 || store.outcome.Command.Replies[0].ChatID != -100123 {
+			t.Error("group receipt must be queued once")
+		}
 	}
 }

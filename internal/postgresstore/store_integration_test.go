@@ -411,9 +411,10 @@ func TestStorePersistsCommunityPolicyAllowlistAndReportIdempotently(t *testing.T
 	if senderChatPolicy.ProtectionLevel != "OBSERVE" || senderChatPolicy.AutomaticActionsEnabled || senderChatPolicy.AutobanEnabled || senderChatPolicy.IsAllowlisted {
 		t.Fatalf("sender_chat policy = %#v", senderChatPolicy)
 	}
-	for range 2 {
-		if err := store.RecordUserReport(ctx, tenantID, -1001, 7, 42, 99); err != nil {
-			t.Fatal(err)
+	for i := range 2 {
+		inserted, err := store.RecordUserReport(ctx, tenantID, -1001, 7, 42, 99)
+		if err != nil || inserted != (i == 0) {
+			t.Fatalf("report attempt %d inserted=%v err=%v", i, inserted, err)
 		}
 	}
 	var reportCount int

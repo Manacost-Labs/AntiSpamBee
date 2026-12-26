@@ -120,7 +120,7 @@ func WithContentAnalyzer(analyzer contentAdAnalyzer, downloader imageDownloader,
 		}
 		processor.content = analyzer
 		processor.images = downloader
-		processor.contentChatID = chatID
+		processor.contentChatIDs = append(processor.contentChatIDs, chatID)
 		return nil
 	}
 }
@@ -158,25 +158,25 @@ func WithPolicyStore(store policyStore) ProcessorOption {
 
 // Processor enriches events, evaluates profile risk, and records an outcome.
 type Processor struct {
-	store              terminalRecorder
-	profiles           telegramClient
-	detector           profileDetector
-	messages           *detection.MessageAdDetector
-	channels           *detection.AdvertisingChannelDetector
-	imageText          imageTextExtractor
-	semantic           semanticAdAnalyzer
-	content            contentAdAnalyzer
-	images             imageDownloader
-	contentChatID      int64
-	advertisingBanChat int64
-	banVerifier        contentAdAnalyzer
-	operationsChatID   int64
-	campaignKey        []byte
-	campaigns          campaignStore
-	decisions          *DecisionEngine
-	behaviorStore      behaviorStore
-	behavior           *detection.BehaviorDetector
-	policyStore        policyStore
+	store               terminalRecorder
+	profiles            telegramClient
+	detector            profileDetector
+	messages            *detection.MessageAdDetector
+	channels            *detection.AdvertisingChannelDetector
+	imageText           imageTextExtractor
+	semantic            semanticAdAnalyzer
+	content             contentAdAnalyzer
+	images              imageDownloader
+	contentChatIDs      []int64
+	advertisingBanChats []int64
+	banVerifier         contentAdAnalyzer
+	operationsChatIDs   []int64
+	campaignKey         []byte
+	campaigns           campaignStore
+	decisions           *DecisionEngine
+	behaviorStore       behaviorStore
+	behavior            *detection.BehaviorDetector
+	policyStore         policyStore
 }
 
 // NewProcessor constructs the moderation processor with automatic moderation.
@@ -220,11 +220,13 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	message := messageContent(event.Payload)
 	messageSignal := p.messages.Analyze(message)
 	target := moderationTargetFrom(event.Payload)
-	useContent := p.content != nil && (p.contentChatID == 0 || p.contentChatID == target.ChatID)
+	useContent := p.content != nil && (slices.Contains(p.contentChatIDs, 0) || slices.Contains(p.contentChatIDs, target.ChatID))
 	attachment := imageAttachment(event.Payload)
 	fileID := attachment.BestImageFileID(0)
 	var ocrFailureSignal *detection.Signal
-	if p.imageText != nil && signalScore(messageSignal) < 0.90 {
+	// A short caption is provisional. The attachment can contain a warning
+	// even when it exceeds the model's upload limit.
+	if p.imageText != nil && (signalScore(messageSignal) < 0.90 || isShortPitch(messageSignal)) {
 		if fileID != "" {
 			ocrText, err := p.imageText.ExtractText(ctx, fileID)
 			if err != nil {
@@ -318,8 +320,17 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	if useSemantic && !confirmedEducationChannel {
 		addSemanticSignal()
 	}
-	preliminary := p.decisions.Decide(DecisionInput{Target: actionTarget, Signals: signals, HasMessageContent: hasMessageContent})
-	if profileFetchErr != nil && preliminary.RiskScore < 0.90 && isRetryableProfileError(profileFetchErr) {
+	preliminaryInput := DecisionInput{Target: actionTarget, Signals: signals, HasMessageContent: hasMessageContent}
+	preliminary := p.decisions.Decide(preliminaryInput)
+	// A provisional pitch warrants review but should not consume a retry that
+	// could recover the missing profile or message evidence. Keep independent
+	// signals in the retry decision, including strong Jev fallback evidence.
+	retryRisk := preliminary.RiskScore
+	if isShortPitch(messageSignal) {
+		preliminaryInput.Signals = slices.DeleteFunc(slices.Clone(signals), isShortPitch)
+		retryRisk = p.decisions.Decide(preliminaryInput).RiskScore
+	}
+	if profileFetchErr != nil && retryRisk < 0.90 && isRetryableProfileError(profileFetchErr) {
 		return fmt.Errorf("fetch Telegram profile for moderation: %w", profileFetchErr)
 	}
 	isProtected := target.isAdminOrigin()
@@ -327,7 +338,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	autobanDisabled := false
 	moderatorChatID := int64(0)
 	policy := CommunityPolicy{ChatID: target.ChatID, ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true}
-	operations := p.operationsChatID != 0 && target.ChatID == p.operationsChatID && knownMessageAuthor
+	operations := knownMessageAuthor && slices.Contains(p.operationsChatIDs, target.ChatID)
 	var indicators []CampaignIndicator
 	if operations && !detection.IsPromotionWarning(message.Text+" "+message.Caption+" "+message.OCRText) {
 		indicators = campaignIndicators(p.campaignKey, message, attachment.StableImageID())
@@ -378,7 +389,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		decisionInput.IsProtected = status == "creator" || status == "administrator"
 	}
 	decision := p.decisions.Decide(decisionInput)
-	if useContent && !textFallbackClear && actionTarget.Kind == TargetMessage && decision.AuthorizedAction == ActionAllow {
+	if useContent && !textFallbackClear && actionTarget.Kind == TargetMessage && retryRisk < .90 {
 		for _, signal := range signals {
 			if signal.Detector != detection.SemanticMessageDetector || signal.Status != detection.StatusError {
 				continue
@@ -387,9 +398,11 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 				slices.Contains(signal.ReasonCodes, detection.ReasonOpenRouterTemporarilyUnavailable) {
 				return ErrContentUnavailable
 			}
-			decision.RecommendedAction = ActionReview
-			decision.AuthorizedAction = ActionReview
-			decision.AuthorizationReason = detection.ReasonOpenRouterFailed
+			if decision.AuthorizedAction == ActionAllow {
+				decision.RecommendedAction = ActionReview
+				decision.AuthorizedAction = ActionReview
+				decision.AuthorizationReason = detection.ReasonOpenRouterFailed
+			}
 			break
 		}
 	}
@@ -774,6 +787,9 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 			Caption: candidate.Caption,
 		}
 		for _, entity := range append(candidate.Entities, candidate.CaptionEntities...) {
+			if entity.Type == "blockquote" || entity.Type == "expandable_blockquote" {
+				content.HasBlockquote = true
+			}
 			if entity.Type == "url" || entity.Type == "text_link" {
 				content.HasLink = true
 				if entity.URL != "" {

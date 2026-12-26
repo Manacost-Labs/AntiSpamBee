@@ -1,6 +1,10 @@
 # Optional production override for the host's IndexPilot Codex bridge.
 services:
   moderation-worker:
+    # Optional host-specific allowlists. No production chat IDs in Git.
+    env_file:
+      - path: /etc/antispambee/moderation-groups.env
+        required: false
     group_add:
       - "${APP_SERVER_BRIDGE_GID:?Set APP_SERVER_BRIDGE_GID to the host indexpilot-ai group ID}"
     environment:

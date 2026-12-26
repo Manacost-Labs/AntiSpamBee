@@ -28,7 +28,8 @@ func WithModerationOperations(chatID int64, key []byte, store campaignStore) Pro
 		if chatID >= 0 || len(key) == 0 || store == nil {
 			return fmt.Errorf("moderation operations require a group, campaign key and store")
 		}
-		p.operationsChatID, p.campaigns = chatID, store
+		p.operationsChatIDs = append(p.operationsChatIDs, chatID)
+		p.campaigns = store
 		p.campaignKey = append([]byte(nil), key...)
 		return nil
 	}
