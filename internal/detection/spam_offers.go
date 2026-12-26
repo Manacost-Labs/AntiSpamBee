@@ -58,6 +58,7 @@ var (
 	invisibleSeparators = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\ufeff", "")
 	shortPayPattern     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + shortPay + `(?:$|[^\pL\pN])`)
 	earningsPitch       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:делаю|зарабатываю|поднимаю|получаю) (?:от )?` + shortPay + ` (?:за|в) (?:пол ?дня|день|сутки|час|вечер)(?:$|[^\pL])`)
+	teamRate            = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + shortPay + ` (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
 	teamPitch           = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
 )
 
@@ -66,7 +67,9 @@ func shortSolicitation(value string, hasLink bool) bool {
 		return false
 	}
 	text := normalize(value)
-	if compactOfferDiscussion(text) || IsPromotionWarning(value) || containsAny(text,
+	// Do not enforce a quoted pitch as if the person reporting it wrote it.
+	if strings.ContainsAny(value, "«“„\"") || compactOfferDiscussion(text) || IsPromotionWarning(value) || containsAny(text,
+		"это развод", "такое пришло", "в чат кинули", "прилетело сообщение", "опять реклама", "снова реклама",
 		"мошеннич", "мошенник", "разводят", "опять спам", "снова спам", "не ведитесь", "не верьте", "не ищем", "не ищу", "не нужен", "не предлагаю", "призовой фонд") {
 		return false
 	}
@@ -84,10 +87,11 @@ func shortSolicitation(value string, hasLink bool) bool {
 		return false
 	}
 	// In game discussions "15к" may refer to a score or in-game resources.
-	if containsAny(text, "в игре", "на рейд", "фармить", "урона", "рейтинга", "игрового золота") {
+	if containsAny(text, "в игре", "на рейд", "фарм", "урона", "рейтинга", "игрового золота", "в хс", "играем") ||
+		containsOfferToken(text, "ммр", "mmr", "пати", "hearthstone", "хартстоун", "хс", "hs", "дпс", "dps") {
 		return false
 	}
-	if teamPitch.MatchString(raw) && contact && containsAny(text, "в день", "за смену", "за день", "за час") {
+	if teamPitch.MatchString(raw) && contact && teamRate.MatchString(raw) {
 		return true
 	}
 	if earningsPitch.MatchString(raw) && containsAny(text, "могу научить", "научу", "расскажу как", "пиши в лс") {
