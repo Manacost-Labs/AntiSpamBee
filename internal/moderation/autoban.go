@@ -75,7 +75,7 @@ func (p *Processor) verifyAdvertisingAction(ctx context.Context, decision Decisi
 			confirmation[i].Detector += ".ban_confirmation"
 		}
 	}
-	if !accepted && shortOffer {
+	if !accepted && shortOffer && !slices.ContainsFunc(check.Signals, clearMessageVerdict) {
 		return decision, confirmation
 	}
 	if !accepted {

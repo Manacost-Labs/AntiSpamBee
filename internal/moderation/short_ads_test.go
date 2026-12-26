@@ -15,6 +15,15 @@ func TestShortAdEnforcement(t *testing.T) {
 		listed, remove     bool
 	}{
 		{text: pitch, remove: true},
+		{text: "Мне нужен один человек на перевозку, 5200р на руки", remove: true},
+		{text: "Мне не нужен один человек на перевозку, 5200р на руки"},
+		{text: "Ищу 2 человека с рейтингом 8к за час до начала турнира, пишите в лс"},
+		{text: "Ищу 2 человека с 8к за час до старта, пишите в лс"},
+		{text: "Ищу 2 человека в команду, плачу от 8к за час, пишите в лс", remove: true},
+		{text: "Пришло в личку: " + pitch + ". Скам?"},
+		{text: "Это не развод? " + pitch},
+		{text: "Прислали в ЛС: " + pitch + ". Кто-нибудь получал?"},
+		{text: "Ребят, такое сообщение пришло: " + pitch + ". Это нормально?"},
 		{text: "Кто свободен сегодня на развозы? За пару часов 6000 р.", remove: true},
 		{text: "Осталось одно место на доставку, отдам 5 500 ₽ в конце", remove: true},
 		{text: "Срочный развоз по району, 7500р без задержек", remove: true},
@@ -112,6 +121,9 @@ func TestShortAdBanNeedsIndependentConfirmation(t *testing.T) {
 func TestShortAdContext(t *testing.T) {
 	for _, mode := range []string{"STANDARD", "STRICT"} {
 		for _, tc := range []struct{ name, body string }{
+			{"team rating", `"text":"Ищу 2 человека с рейтингом 8к за час до начала турнира, пишите в лс"`},
+			{"direct message", `"text":"Пришло в личку: Нужен один человек на перевозку, 5200р на руки. Скам?"`},
+			{"scam question", `"text":"Это не развод? Нужен один человек на перевозку, 5200р на руки"`},
 			{"battlegrounds", `"text":"В БГ поднимаю 1к за вечер, могу научить играть за мурлоков"`},
 			{"game score", `"text":"На полях сражений поднимаю 1к за вечер, могу научить играть за мурлоков"`},
 			{"ambiguous score", `"text":"Поднимаю 1к за вечер, могу научить"`},
@@ -135,6 +147,43 @@ func TestShortAdContext(t *testing.T) {
 				}
 				if got := s.outcome.Decision.AuthorizedAction; got != ActionAllow || len(s.outcome.Actions) > 0 {
 					t.Fatalf("expected ordinary message, got %s", got)
+				}
+			})
+		}
+	}
+}
+
+func TestShortAdExplicitModelDisagreement(t *testing.T) {
+	for _, mode := range []string{"STANDARD", "STRICT"} {
+		for _, source := range []string{"primary", "fallback", "verification"} {
+			t.Run(mode+"/"+source, func(t *testing.T) {
+				s := &recordingStore{}
+				clear := availableSignal(detection.SemanticMessageDetector, 0, 1, 0)
+				primary, verification := &contentAnalyzerStub{signal: clear}, &contentAnalyzerStub{}
+				options := []ProcessorOption{
+					WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: mode, AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}),
+					WithModerationOperations(-1001, []byte("test"), campaignStoreStub{}),
+				}
+				if source == "verification" {
+					primary.signal = availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+					verification.signal = clear
+					options = append(options, WithAdvertisingAutoban(-1001, verification))
+				}
+				if source == "fallback" {
+					options = append(options, WithSemanticAnalyzer(&semanticAdStub{signal: availableSignal("model.jev_advertising", .02, .97, 0)}))
+				} else {
+					options = append(options, WithContentAnalyzer(primary, &imageDownloaderStub{}, -1001))
+				}
+				p, err := NewProcessor(s, &profileFetcherStub{memberStatus: "member"}, detection.NewProfileDetector(), options...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := telegramEvent(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":-1001,"type":"supergroup"},"text":"Нужен один человек на перевозку, 5200р на руки"}}`)
+				if err := p.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				if got := s.outcome; got.Decision.AuthorizedAction != ActionReview || !got.QueueReview || len(got.Actions) != 0 {
+					t.Fatalf("expected a review card without actions, got %s (card=%v)", got.Decision.AuthorizedAction, got.QueueReview)
 				}
 			})
 		}

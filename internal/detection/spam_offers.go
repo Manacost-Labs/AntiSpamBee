@@ -60,8 +60,12 @@ var (
 	invisibleSeparators = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\ufeff", "")
 	shortPayPattern     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + shortPay + `(?:$|[^\pL\pN])`)
 	earningsPitch       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:делаю|зарабатываю|поднимаю|получаю) (?:от )?` + earningsPay + ` (?:за|в) (?:пол ?дня|день|сутки|час|вечер)(?: на кошах)?[^\pL\pN]+(?:могу научить|научу|расскажу как|пиши в лс)[^\pL\pN]*$`)
-	teamRate            = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + shortPay + ` (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
-	teamPitch           = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
+	// A bare "8к" can be a rating. Require a payment term directly before
+	// abbreviated team rates or an explicit ruble denomination.
+	teamRate      = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + rublePayment + `|(?:оплата|плачу|платим|заплачу|зарплата|ставка|выплата)[ :—-]+(?:от )?[1-9][0-9]?\s*[кk]) (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
+	negatedPitch  = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|нужен|нужны|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
+	reportedPitch = regexp.MustCompile(`(?:^| )(?:(?:пришло|прислали|написали|скинули|отправили|прилетело)(?: мне)? в (?:личку|лс|чат|личные)|(?:такое|сообщение) (?:пришло|прислали|получил|получала)|мне (?:пришло|скинули|переслали))(?:$| )`)
+	teamPitch     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
 )
 
 func shortSolicitation(value string, hasLink bool) bool {
@@ -70,9 +74,11 @@ func shortSolicitation(value string, hasLink bool) bool {
 	}
 	text := normalize(value)
 	// Do not enforce a quoted pitch as if the person reporting it wrote it.
-	if strings.ContainsAny(value, "«“„\"") || compactOfferDiscussion(text) || IsPromotionWarning(value) || containsAny(text,
-		"это развод", "это скам", "кому еще такое", "такое пришло", "в чат кинули", "прилетело сообщение", "опять реклама", "снова реклама",
-		"мошеннич", "мошенник", "разводят", "опять спам", "снова спам", "не ведитесь", "не верьте", "не ищем", "не ищу", "не нужен", "не предлагаю", "призовой фонд") {
+	if strings.ContainsAny(value, "«“„\"") || compactOfferDiscussion(text) || IsPromotionWarning(value) ||
+		negatedPitch.MatchString(text) || reportedPitch.MatchString(text) ||
+		containsOfferToken(text, "скам", "развод", "спам", "обман", "скамер", "скамеры") ||
+		containsAny(text, "кому еще такое", "в чат кинули", "прилетело сообщение", "опять реклама", "снова реклама",
+			"мошеннич", "мошенник", "разводят", "призовой фонд") {
 		return false
 	}
 	if hasLink && containsAny(text, "скидка", "промокод", "распродажа") && containsToken(text, "закажите") {
@@ -89,7 +95,7 @@ func shortSolicitation(value string, hasLink bool) bool {
 		return false
 	}
 	// In game discussions "15к" may refer to a score or in-game resources.
-	if containsAny(text, "в игре", "на рейд", "полях сражений", "фарм", "урона", "рейтинга", "игрового золота", "в хс", "играем") ||
+	if containsAny(text, "в игре", "на рейд", "полях сражений", "фарм", "урона", "рейтинг", "турнир", "до старта", "до начала", "игрового золота", "в хс", "играем") ||
 		containsOfferToken(text, "бг", "bg", "ммр", "mmr", "пати", "hearthstone", "хартстоун", "хс", "hs", "дпс", "dps") {
 		return false
 	}

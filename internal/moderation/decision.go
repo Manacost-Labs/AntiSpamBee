@@ -241,6 +241,15 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		decision.AuthorizationReason = ReasonMessageEvidenceRequired
 		return decision
 	}
+	// A short pitch can have an innocent meaning. A clear contrary verdict
+	// on this message warrants review even if the local rule clears the threshold.
+	if slices.Contains(messageEvidence.ReasonCodes, detection.ReasonShortSolicitation) &&
+		slices.ContainsFunc(input.Signals, clearMessageVerdict) {
+		decision.RecommendedAction = ActionReview
+		decision.AuthorizedAction = ActionReview
+		decision.AuthorizationReason = ReasonAdvertisingNotConfirmed
+		return decision
+	}
 	decision.RecommendedAction = recommendedAction(decision.RiskScore, input.Target.Kind)
 	decision.AuthorizedAction = decision.RecommendedAction
 	decision.AuthorizationReason = ReasonLikelyAdvertising
@@ -248,6 +257,14 @@ func (e *DecisionEngine) Decide(input DecisionInput) Decision {
 		decision.AuthorizationReason = ReasonNoActionableTarget
 	}
 	return decision
+}
+
+// A benign classification has no positive evidence passage. Distinguish it
+// from missing scores, provider errors, profile verdicts and uncertain results.
+func clearMessageVerdict(s detection.Signal) bool {
+	return (s.Detector == detection.SemanticMessageDetector || s.Detector == "model.jev_advertising") &&
+		s.Status == detection.StatusAvailable && s.Score != nil && *s.Score >= 0 && *s.Score <= .10 &&
+		s.Confidence != nil && unitInterval(*s.Confidence)
 }
 
 func preferEvidence(current *detection.Signal, candidate detection.Signal) *detection.Signal {
