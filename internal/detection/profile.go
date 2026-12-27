@@ -319,11 +319,15 @@ func containsToken(value, token string) bool {
 	return false
 }
 
+// A single message can require hundreds of token comparisons.
+// strings.Replacer builds its lookup table once and supports concurrent use.
+var confusableLetters = strings.NewReplacer(
+	"a", "а", "c", "с", "e", "е", "o", "о", "p", "р", "x", "х",
+	"y", "у", "k", "к", "m", "м", "t", "т", "b", "в", "h", "н",
+)
+
 func foldConfusables(value string) string {
-	return strings.NewReplacer(
-		"a", "а", "c", "с", "e", "е", "o", "о", "p", "р", "x", "х",
-		"y", "у", "k", "к", "m", "м", "t", "т", "b", "в", "h", "н",
-	).Replace(value)
+	return confusableLetters.Replace(value)
 }
 
 func severityFor(score float64) Severity {

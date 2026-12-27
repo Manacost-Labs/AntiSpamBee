@@ -315,3 +315,20 @@ func TestChannelUsernameIsNotAnAdvertiserLink(t *testing.T) {
 		t.Error("unrelated channel completed a deal")
 	}
 }
+
+func TestFoldConfusables(t *testing.T) {
+	// This runs for each token and phrase in several detectors. Allow
+	// space for the result, but not a fresh replacement table per call.
+	const input = "aceopxykmtbh Быcтpaя paбoтeнкa 5000 ₽ VPN"
+	const want = "асеорхукмтвн Быстрая работенка 5000 ₽ VPN"
+	var got string
+	allocs := testing.AllocsPerRun(100, func() {
+		got = foldConfusables(input)
+	})
+	if got != want {
+		t.Fatalf("folded %q, want %q", got, want)
+	}
+	if allocs > 4 {
+		t.Errorf("folding one short phrase used %.0f allocations, want at most 4", allocs)
+	}
+}
