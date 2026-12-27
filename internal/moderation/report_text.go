@@ -202,6 +202,33 @@ func offerContacts(words []string) []offerContact {
 	return result
 }
 
+// A cropped quotation can omit introductory text, but cannot begin
+// in the middle of another offer. Compare the lead in the same view as
+// the quoted words. Keep the original text for all UTF-16 offsets.
+func startsReportExcerpt(before string) bool {
+	lead := before[strings.LastIndexAny(before, ".!?…:\r\n")+1:]
+	if requests := detection.RemovalRequests(lead); len(requests) > 0 {
+		lead = lead[requests[len(requests)-1][1]:]
+	}
+	normalized, _ := reportCopyText(lead)
+	normalized = detection.TrimOfferDecoration(normalized)
+	return reportLabel.MatchString(addressed.ReplaceAllString(normalized, ""))
+}
+
+// A contact can occupy a whole sentence in both messages. Preserve it
+// when the preceding text supplies the product or service in the reply.
+func contactOfNewOffer(before, part string) bool {
+	words := strings.Fields(part)
+	if n := len(words); n > 0 && singleDestination.MatchString(words[n-1]) {
+		part = strings.Join(words[:n-1], " ")
+	}
+	if !reportedDestination.MatchString(part) && !recruiterCaption.MatchString(part) {
+		return false
+	}
+	return sellerVoice.MatchString(before) || saleLabel.MatchString(before) || hiringVoice.MatchString(before) ||
+		detection.HasServiceVerb(before) || reportVPN.MatchString(before)
+}
+
 // A destination can sit between the heading and the payment terms.
 // Keep the matching words on both sides together. Compare addresses
 // separately because a replacement handle may address a moderator.
@@ -236,9 +263,13 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			continue
 		}
 		start := best.index - size
-		// Copy identity is textual. Keep the original sentence boundaries
-		// for the detectors instead of parsing a flattened greeting and
-		// advertisement as one hiring statement.
+		lo := offsets[positions[j-size]]
+		// A shared contact instruction such as "по ссылке" or "пишите
+		// в ЛС" does not make an unrelated pitch a quotation.
+		if (start > best.first && !startsReportExcerpt(text[:lo])) ||
+			contactOfNewOffer(text[:lo], strings.Join(source[start:best.index], " ")) {
+			continue
+		}
 		end, last := best.index+1, j
 		for end < best.stop && last+1 < contact.stop && strings.EqualFold(source[end], reply[last+1]) {
 			end++
@@ -260,7 +291,6 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			add(strings.Join(source[start:best.index], " "))
 			continue
 		}
-		lo := offsets[positions[j-size]]
 		hi := offsets[positions[last]+len(reply[last])]
 		keep = append(keep, [2]int{lo, hi})
 		isURL := !strings.HasPrefix(reply[j], "@")
@@ -391,15 +421,8 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		// Dropping an introduction only makes sense at the start of
 		// a reported passage. Two different offers can end with the
 		// same price, hours or contact instruction.
-		if source == excerpt {
-			lead := before[strings.LastIndexAny(before, ".!?…:\r\n")+1:]
-			lead = strings.TrimSpace(addressed.ReplaceAllString(lead, ""))
-			if requests := detection.RemovalRequests(lead); len(requests) > 0 {
-				lead = lead[requests[len(requests)-1][1]:]
-			}
-			if !reportLabel.MatchString(lead) {
-				continue
-			}
+		if source == excerpt && !startsReportExcerpt(before) {
+			continue
 		}
 		urls := extractURLs(source)
 		wordCount := len(strings.Fields(source))
@@ -410,7 +433,9 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		// turn a recruiter into the addressee of a moderator request.
 		// Consult the still-visible text. Earlier copied sentences
 		// cannot establish that the reporter is the one hiring.
-		if (reportedDestination.MatchString(source) || reportedTerms.MatchString(source) || reportedPrice.MatchString(source)) && hiringVoice.MatchString(u[:start].Visible()) {
+		lead := u[:start].Visible()
+		if contactOfNewOffer(lead, source) ||
+			((reportedTerms.MatchString(source) || reportedPrice.MatchString(source)) && hiringVoice.MatchString(lead)) {
 			continue
 		}
 		// In a copied vacancy a replacement mention can be addressed

@@ -2573,3 +2573,49 @@ func TestReportRedactedExcerptBeforeSignature(t *testing.T) {
 		checkReplyOwnership(t, src, quoted+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
 	}
 }
+
+func TestReportDecoratedExcerpt(t *testing.T) {
+	for _, pitch := range []string{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "Бесплатный VPN, подключайся"} {
+		source := "Всем привет, 📌 " + pitch + " https://example.com"
+		for _, marker := range []string{"", "📌 ", "⚡️", "• ", "👉\u200b", "«📢 "} {
+			reply := "/report Это спам: " + marker + pitch + ". Удалите его!"
+			checkReplyOwnership(t, source, reply, true, false, "")
+			checkReplyOwnership(t, source, reply+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+		}
+	}
+}
+
+func TestReportUnrelatedContactPhrase(t *testing.T) {
+	for _, tc := range []struct{ source, pitch string }{
+		{"Запись на турнир по ссылке https://example.com", "Подключи VPN по ссылке https://example.com"},
+		{"Запись на турнир по ссылке https://example.com", "Подключи VPN по ссылке https://offer.example.net"},
+		{"По вопросам турнира пишите в ЛС @organizer", "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter"},
+		{"По вопросам турнира пишите в ЛС @organizer", "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @organizer"},
+		{"По вопросам турнира пишите в ЛС @organizer", "Сделаю сайт, пишите в ЛС @organizer"},
+	} {
+		reply := "/report " + tc.pitch
+		kept, _, shared := authoredContent(reply, reportOrigin{Text: tc.source}, nil)
+		if kept != tc.pitch || shared {
+			t.Errorf("unrelated offer %q retained as %q shared=%v", tc.pitch, kept, shared)
+		}
+		checkReplyOwnership(t, tc.source, reply, false, true, "")
+	}
+}
+
+func TestReportContactOnSeparateLine(t *testing.T) {
+	for _, tc := range []struct{ pitch, contact string }{
+		{"Подключи VPN", "по ссылке https://example.com"},
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "пишите в ЛС @recruiter"},
+		{"Сделаю сайт", "пишите в ЛС @organizer"},
+	} {
+		for _, source := range []string{"Запись на турнир\n" + tc.contact, "Запись на турнир " + tc.contact, tc.contact} {
+			for _, sep := range []string{" ", ": ", ". ", "\n", ". 📌 "} {
+				ad := tc.pitch + sep + tc.contact
+				kept, _, shared := authoredContent("/report "+ad, reportOrigin{Text: source}, nil)
+				if kept != ad || shared {
+					t.Errorf("lost separate contact from %q, retained %q shared=%v", ad, kept, shared)
+				}
+			}
+		}
+	}
+}
