@@ -1838,6 +1838,13 @@ func TestReportedListingOwnership(t *testing.T) {
 	const sale = "Я продаю аккаунты за 6500 рублей в ЛС"
 	const vpn = "Не работает Telegram?\nБесплатный VPN на месяц\nПодключайся https://t.me/proxy_bot"
 	for _, listing := range []string{
+		"Ищем сотрудников.\nОбязанности:\n• Работа с клиентами\n• Монтаж видео\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n• Работа с клиентами\n• Ведение соцсетей\n• Монтаж видео\n5000 рублей в день, пишите в ЛС",
+		"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся прямо сейчас по ссылке: https://t.me/proxy_bot ✅",
+		"Ищем сотрудников.\nОбязанности:\n• Связь с клиентами\n• Обучение сотрудников\n• Монтаж видео\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Не работает Telegram?\nБесплатный VPN\nПодключись бесплатно по этой ссылке https://t.me/proxy_bot",
+		"Ищем сотрудников.\nОбязанности:\n• Набор сотрудников\n• Ответы в ЛС\n• Монтаж видео\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Не работает Telegram?\nБесплатный VPN\nПодключись за 30 секунд через Telegram-бота: @proxy_bot",
 		remote, vpn,
 		"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся по ссылке:\n👉🏻 https://t.me/proxy_bot ✅",
 		"Ищем сотрудников.\nОбязанности:\n• Ведение соцсетей\n• Монтаж видео\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
@@ -2085,6 +2092,24 @@ func TestDutySectionBoundaries(t *testing.T) {
 				kept, _ := authoredText(body, "Привет", nil)
 				if !strings.HasSuffix(reportSource(kept), own) {
 					t.Errorf("lost separate offer %q in %q", own, kept)
+				}
+			}
+		}
+	}
+}
+
+func TestServiceOfferInsideDutyList(t *testing.T) {
+	for _, verb := range []string{"Сделаю", "Создам", "Разработаю", "Настрою", "Напишу", "Сверстаю"} {
+		for _, cmd := range []string{"", "/report "} {
+			before := cmd + "Мне прислали:\nИщем сотрудников.\nОбязанности:\n• Ведение соцсетей\n• "
+			offer := verb + " сайт.\nОплата 7000 рублей. Пишите в ЛС @web_store"
+			entities := []messageEntity{
+				{Type: "text_link", Offset: unitsLen(before), Length: unitsLen(verb), URL: "https://example.com/own"},
+			}
+			for _, links := range [][]messageEntity{nil, entities} {
+				kept, rest := authoredText(before+offer+". Удалите его!", "Привет", links)
+				if !strings.HasSuffix(reportSource(kept), reportSource(offer)) || len(rest) != len(links) || len(rest) > 0 && rest[0] != entities[0] {
+					t.Errorf("service %q left %q and %v", verb, kept, rest)
 				}
 			}
 		}

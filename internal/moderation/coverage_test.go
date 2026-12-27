@@ -609,6 +609,16 @@ func TestVPNWrappedActivation(t *testing.T) {
 	for _, score := range []float64{0, .96} {
 		model := availableSignal(detection.SemanticMessageDetector, score, .96, 1)
 		for _, offer := range []string{
+			header + "\nПодключись бесплатно по этой ссылке https://t.me/proxy_bot",
+			header + "\nПодключайся уже сегодня в один клик: @proxy_bot",
+			header + "\nПодключись за одну минуту через бота: @proxy_bot",
+			header + "\nПодключись за 30 секунд через Telegram-бота: @proxy_bot",
+			header + "\nПодключись прямо по ссылке https://t.me/proxy_bot",
+			header + "\nПодключись за 3 минуты по кнопке: @proxy_bot",
+			header + "\nПодключись здесь и сейчас через нашего бота: @proxy_bot",
+			"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся прямо сейчас по ссылке: https://t.me/proxy_bot ✅",
+			header + "\nПодключись прямо сейчас через бота: @proxy_bot",
+			header + "\nПодключись по ссылке ниже прямо сейчас:\n@proxy_bot",
 			"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся по ссылке: https://t.me/proxy_bot",
 			header + "\nПодключайся по ссылке:https://t.me/proxy_bot",
 			header + "\nПодключайся по ссылке: 👇🏻 https://t.me/proxy_bot",
@@ -655,6 +665,8 @@ func TestVPNWrappedActivation(t *testing.T) {
 			"Не работает Telegram?\n1. Какой VPN за 99₽/месяц\n" + join,
 			"Не работает Telegram?\n• Посоветуйте рабочий VPN за 99₽/месяц\n" + join,
 			"Не работает Telegram?\n→ Мой VPN за 99₽/месяц сломался\n" + join,
+			header + "\nПодключись прямо сейчас к турниру по ссылке: https://example.com",
+			header + "\nНе подключайся прямо сейчас по ссылке: https://example.com",
 			header + "\nПодключись к турниру по ссылке: https://example.com",
 			header + "\nНе подключайся по ссылке: https://example.com",
 			header + "\nПодключиться по ссылке: https://example.com?",

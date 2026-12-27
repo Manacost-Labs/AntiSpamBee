@@ -289,14 +289,28 @@ var vpnPlanDetail = regexp.MustCompile(`(?i)^(?:без (?:рекламы|лим�
 // address may be joined by a colon, an arrow or a line break. Preserve
 // the original address and reject invitations with a different object.
 var activationTarget = regexp.MustCompile(`(?i)(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
-var activationLabel = regexp.MustCompile(`^(?:(?:здесь|сейчас|по ссылке(?: ниже)?|через бота|к нему|в боте|по адресу|ниже)(?: |$))*$`)
+
+// Accept modifiers of the activation itself, in either order relative
+// to the link label. An object like "к турниру" changes the destination
+// of the invitation and must not inherit an earlier VPN heading.
+var activationLabel = regexp.MustCompile(`^(?:(?:` +
+	`(?:прямо |уже )?(?:здесь(?: и сейчас)?|сейчас|сегодня|тут)|сразу|скорее|(?:совершенно |абсолютно )?бесплатно|` +
+	`(?:за|в) (?:(?:один|одну|пару|\d+) )?(?:клик\pL*|минут\pL*|секунд\pL*)|` +
+	`(?:прямо )?по (?:этой |данной )?(?:ссылке|кнопке|адресу)|через (?:этого |нашего )?(?:(?:telegram|телеграм|тг) )?бота|` +
+	`к нему|в боте|ниже|внизу` +
+	`)(?: |$))*$`)
 
 func activationInstruction(value string) bool {
 	instruction := TrimOfferDecoration(value)
 	if strings.HasPrefix(instruction, ">") {
 		return false
 	}
-	verb, label, _ := strings.Cut(normalize(instruction), " ")
+	// Keep digits in activation times. General spam normalization
+	// replaces 3 and 0 with letters, changing "за 30 секунд".
+	words := strings.FieldsFunc(strings.ToLower(invisibleSeparators.Replace(instruction)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	verb, label, _ := strings.Cut(strings.Join(words, " "), " ")
 	return vpnInvitation(verb) && activationLabel.MatchString(label)
 }
 

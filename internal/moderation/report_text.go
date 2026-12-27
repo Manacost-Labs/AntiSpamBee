@@ -937,14 +937,28 @@ func vacancyDuty(s string) bool {
 // several duties. A first-person offer, rate or contact is a separate
 // clause. Do not lend that offer the vacancy's attribution or links.
 func dutyDescription(s string) bool {
-	return !sellerVoice.MatchString(s) && !reportContact.MatchString(s) &&
-		!strings.Contains(s, "@") && !messageURLPattern.MatchString(s) &&
-		!newSpeaker.MatchString(s) && !speakerChange.MatchString(s) &&
-		!saleLabel.MatchString(s) && !dutyOffer.MatchString(s)
+	// "Ответы в ЛС" describes a task. An instruction to write,
+	// a service with a contact or a seller's address is different.
+	if strings.Contains(s, "@") || messageURLPattern.MatchString(s) ||
+		newSpeaker.MatchString(s) || speakerChange.MatchString(s) ||
+		dutyOffer.MatchString(s) || detection.HasServiceVerb(s) ||
+		(reportContact.MatchString(s) && detection.HasServiceSubject(s)) {
+		return false
+	}
+	// The noun "набор" can name a task in a staffing job. It is
+	// also used to open a new listing with pay or contact details.
+	if staffDuty.MatchString(s) {
+		return true
+	}
+	return !sellerVoice.MatchString(requiredEquipment.ReplaceAllString(s, "")) && !saleLabel.MatchString(s)
 }
 
-var dutyOffer = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + salesPrice +
-	`|сделаю|смонтирую|разработаю|подниму|закажи\pL*|регистрируй\pL*|играй\pL*)(?:$|[^\pL])`)
+var staffDuty = regexp.MustCompile(`(?i)^набор (?:новых )?(?:сотрудников|персонала|клиентов|менеджеров|курьеров)$`)
+var requiredEquipment = regexp.MustCompile(`(?i)^требуются (?:только )?(?:телефон|ноутбук|смартфон|компьютер|интернет)(?:$|[^\pL])`)
+
+const commercialAction = `оформлю|смонтирую|пополняю|пополню|подниму|закажи\pL*|регистрируй\pL*|играй\pL*`
+
+var dutyOffer = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + salesPrice + `|(?:на)?пиши(?:те)?|` + commercialAction + `)(?:$|[^\pL])`)
 
 func jobDetail(s string) bool {
 	if vacancyDuty(s) {
@@ -980,8 +994,7 @@ type reportedPassage struct {
 // work description and pay. Defer attribution for these sentences until
 // the next employment term. Do not span a speaker, product or contact.
 var otherPitch = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
-	`сделаю|разработаю|создам|настрою|напишу|сверстаю|оформлю|смонтирую|пополняю|пополню|подниму|` +
-	`курс(?:ы|а|ов)?|казино|депозит\pL*|крипт\pL*|инвест\pL*|займ\pL*|кредит\pL*|розыгрыш\pL*|регистрируй\pL*|играй\pL*` +
+	commercialAction + `|курс(?:ы|а|ов)?|казино|депозит\pL*|крипт\pL*|инвест\pL*|займ\pL*|кредит\pL*|розыгрыш\pL*` +
 	`)(?:$|[^\pL])`)
 
 // A requirement for equipment and an employer-provided benefit can
@@ -993,7 +1006,7 @@ func possibleQualification(sentence string) bool {
 	s := detection.TrimOfferDecoration(reportSource(sentence))
 	if newSpeaker.MatchString(s) || speakerChange.MatchString(s) || reportNarrative(s) ||
 		reportContact.MatchString(s) || strings.Contains(s, "@") || messageURLPattern.MatchString(s) ||
-		otherPitch.MatchString(s) || detection.HasServiceSubject(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) ||
+		otherPitch.MatchString(s) || detection.HasServiceVerb(s) || detection.HasServiceSubject(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) ||
 		sellerVoice.MatchString(employerTerm.ReplaceAllString(s, "")) || saleLabel.MatchString(s) || hiringVoice.MatchString(s) {
 		return false
 	}
@@ -1045,7 +1058,7 @@ func (p reportedPassage) continues(sentence string) bool {
 	// instruction. A new hiring statement, product or first-person sale
 	// is screened separately. Moderator requests delimit passages.
 	if p.jobDetails || p.lead.job {
-		if hiringVoice.MatchString(s) {
+		if hiringVoice.MatchString(s) && !(p.duties && staffDuty.MatchString(s)) {
 			return p.lead.job
 		}
 		if p.dutyItem(sentence, s) || jobDetail(s) {
@@ -1138,7 +1151,9 @@ func (p *reportedPassage) prefix(sentence string) int {
 			p.duties = strings.ContainsAny(sentence, "\r\n")
 			p.markedDuties = false
 		} else {
-			p.duties = p.dutyItem(sentence, s) && !jobCondition.MatchString(s) && !reportJob.MatchString(s)
+			// Items like "Работа с клиентами" are still part of the list.
+			// Section boundaries come from layout or a new solicitation.
+			p.duties = p.dutyItem(sentence, s)
 			p.markedDuties = p.duties && (p.markedDuties || markedDuty(sentence))
 		}
 	}

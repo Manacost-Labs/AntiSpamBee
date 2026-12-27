@@ -16,6 +16,17 @@ const (
 	ReasonOpaqueTradeOffer = "OPAQUE_TRADE_OFFER"
 )
 
+// HasServiceVerb identifies the speaker in a service pitch, including
+// when the actual price and destination are on later lines. The verb
+// alone is not evidence that the author is advertising.
+func HasServiceVerb(value string) bool {
+	return serviceVerb(normalize(value))
+}
+
+func serviceVerb(text string) bool {
+	return containsOfferToken(text, "сделаю", "разработаю", "создам", "настрою", "напишу", "сверстаю")
+}
+
 // detectCompactOffers recognizes complete short solicitations without requiring
 // a website. Price alone, topic mentions, and requests for advice are insufficient.
 func detectCompactOffers(value string, hasLink bool, rulePrefix string) (float64, []string, []string) {
@@ -26,10 +37,9 @@ func detectCompactOffers(value string, hasLink bool, rulePrefix string) (float64
 	contact := hasLink || compactOfferContactPattern.MatchString(value) || containsAny(text,
 		"в лс", "в личку", "в личные", "пишите", "писать", "пиши", "обращайтесь", "заказывайте")
 	price := compactOfferPricePattern.MatchString(value)
-	serviceVerb := containsOfferToken(text, "сделаю", "разработаю", "создам", "настрою", "напишу", "сверстаю")
 	service := containsAny(text, "приложени", "логотип", "дизайн", "верстк") ||
 		containsOfferToken(text, "сайт", "сайты", "сайтов", "бот", "бота", "ботов", "боты")
-	serviceOffer := serviceVerb && service && contact
+	serviceOffer := service && contact && serviceVerb(text)
 	trafficRecruitment := containsAny(text, "ищу траффера", "ищем траффера", "нужен траффер",
 		"нужны трафферы", "ищу трафферов", "ищем трафферов") && contact
 	workOffer := containsAny(text, "дам ворк", "даем ворк", "даю ворк", "предлагаю ворк") && (price || contact)
