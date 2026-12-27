@@ -2436,3 +2436,74 @@ func TestSharedProductAndIndependentOffer(t *testing.T) {
 		}
 	}
 }
+
+func TestReportContactsWithinOffer(t *testing.T) {
+	const prefix = "/report Это спам: "
+	for _, layout := range []string{
+		"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите %s в ЛС",
+		"Ищем сотрудников, пишите %s, удаленная работа, 5000 рублей в день",
+		"Бесплатный VPN, подключайся %s прямо сейчас!",
+		"Ищем сотрудников, пишите %s. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников, пишите %s\nУдаленная работа. 5000 рублей в день. Пишите в ЛС",
+	} {
+		original := fmt.Sprintf(layout, "@recruiter")
+		for _, end := range []string{"", ". Удалите его!"} {
+			checkReplyOwnership(t, original, prefix+original+end, true, false, "")
+			withURL := fmt.Sprintf(layout, "https://offer.example.net")
+			checkReplyOwnership(t, original, prefix+withURL+end, false, true, "")
+			for _, target := range []string{"@moderator", "@recruiter2"} {
+				offer := fmt.Sprintf(layout, target)
+				checkReplyOwnership(t, original, prefix+offer+end, false, false, offer)
+			}
+		}
+	}
+}
+
+func TestReportOmittedIntro(t *testing.T) {
+	const prefix = "/report Это спам: "
+	const site = "https://example.com"
+	for _, intro := range []string{"Всем привет, ", "Здравствуйте, друзья! ", "👋 Добрый день — "} {
+		for _, pitch := range []string{"Бесплатный VPN, подключайся ", "Ищем сотрудников, удаленная работа, 5000 рублей в день "} {
+			original := intro + pitch + site
+			checkReplyOwnership(t, original, prefix+pitch+site+". Удалите его!", true, false, "")
+			checkReplyOwnership(t, original, prefix+pitch+site+"/new. Удалите его!", false, true, "")
+			checkReplyOwnership(t, original, prefix+pitch+site+". Удалите его! Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+		}
+	}
+}
+
+func TestReportDecoratedContact(t *testing.T) {
+	const site = "https://example.com"
+	for _, pitch := range []string{"Бесплатный VPN\nПодключайся по ссылке:\n", "Ищем сотрудников, удаленная работа,\n5000 рублей в день\n"} {
+		for _, decoration := range []string{"👉 ", "➡️", ""} {
+			for _, suffix := range []string{"", " прямо сейчас!"} {
+				original := pitch + decoration + site + suffix
+				for _, dest := range []string{site, "https://offer.example.net"} {
+					offer := pitch + decoration + dest + suffix
+					for _, end := range []string{"", ". Удалите его!"} {
+						body := "/report Это спам: " + offer + end
+						checkReplyOwnership(t, original, body, dest == site, dest != site, "")
+						if dest != site {
+							if got, _ := authoredText(body, original, nil); !strings.Contains(got, strings.TrimSuffix(offer, "!")) {
+								t.Errorf("replacement lost part of %q, got %q", offer, got)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestReportRedactedContact(t *testing.T) {
+	for _, phrase := range []string{"Бесплатный VPN, подключайся %s", "Ищем сотрудников, пишите %s, удаленная работа, 5000 рублей в день", "Ищем сотрудников, удаленная работа, 5000 рублей в день %s"} {
+		for _, contact := range []string{"@recruiter", "https://example.com"} {
+			original := "Всем привет, " + fmt.Sprintf(phrase, contact)
+			redacted := strings.TrimSpace(fmt.Sprintf(phrase, ""))
+			for _, label := range []string{"Это спам: ", "Удалите его! ", ""} {
+				checkReplyOwnership(t, original, "/report "+label+redacted+". Удалите его!", true, false, "")
+				checkReplyOwnership(t, original, "/report "+label+redacted+". Удалите его! Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+			}
+		}
+	}
+}

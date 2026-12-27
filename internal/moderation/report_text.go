@@ -178,6 +178,89 @@ func reportCopyText(value string) (string, []int) {
 
 type prefixSpan struct{ start, end, offerEnd int }
 
+// Each offer is bounded by the neighbouring contacts. Match the text
+// beside a destination instead of assuming it ends a sentence. This also
+// bounds the work on messages containing many repeated addresses.
+type offerContact struct{ first, index, stop int }
+
+func offerContacts(words []string) []offerContact {
+	var result []offerContact
+	first := 0
+	for i, word := range words {
+		if !singleDestination.MatchString(word) {
+			continue
+		}
+		if len(result) > 0 {
+			result[len(result)-1].stop = i
+		}
+		result = append(result, offerContact{first, i, len(words)})
+		first = i + 1
+	}
+	return result
+}
+
+// A destination can sit between the heading and the payment terms.
+// Keep the matching words on both sides together. Compare addresses
+// separately because a replacement handle may address a moderator.
+func alignReportContacts(original, text, view string, offsets []int, add func(string)) (keep [][2]int, shared []prefixSpan) {
+	source, reply := strings.Fields(original), strings.Fields(view)
+	old := offerContacts(source)
+	if len(old) == 0 {
+		return nil, nil
+	}
+	positions := make([]int, len(reply))
+	pos := 0
+	for i, w := range reply {
+		pos += strings.Index(view[pos:], w)
+		positions[i] = pos
+		pos += len(w)
+	}
+	for _, contact := range offerContacts(reply) {
+		j := contact.index
+		var best offerContact
+		size := 0
+		for _, candidate := range old {
+			i := candidate.index
+			n := 0
+			for i-n > candidate.first && j-n > contact.first && strings.EqualFold(source[i-n-1], reply[j-n-1]) {
+				n++
+			}
+			if n > size || (n == size && source[i] == reply[j]) {
+				best, size = candidate, n
+			}
+		}
+		if size < 2 {
+			continue
+		}
+		start := best.index - size
+		pitch := strings.Join(source[start:best.index], " ")
+		if !invitationVerb.MatchString(pitch) && !hiringVoice.MatchString(pitch) {
+			continue
+		}
+		end, last := best.index+1, j
+		for end < best.stop && last+1 < contact.stop && strings.EqualFold(source[end], reply[last+1]) {
+			end++
+			last++
+		}
+		if sameDestinations([]string{source[best.index]}, []string{reply[j]}) {
+			add(strings.Join(source[start:end], " "))
+			continue
+		}
+		address := offsets[positions[j]]
+		if evidenceDestination(text[address:], true) {
+			add(pitch)
+			continue
+		}
+		lo := offsets[positions[j-size]]
+		hi := offsets[positions[last]+len(reply[last])]
+		keep = append(keep, [2]int{lo, hi})
+		if strings.HasPrefix(reply[j], "@") && !hiringSubject.MatchString(text[:lo]) {
+			shared = append(shared, prefixSpan{unitsLen(text[:lo]), unitsLen(text[:address]), unitsLen(text[:hi])})
+		}
+	}
+	return keep, shared
+}
+
 // A copy can be surrounded by free-form comments. Match the intact
 // source before applying entity offsets. Neither a fragment of a word
 // nor the beginning of a longer offer is a complete copied message.
@@ -215,61 +298,44 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		alternatives = append(alternatives, strings.Join(words, `[\s\p{Z}]+`))
 	}
 	add(original)
-	// Prefer a complete copy, then try the pitch without its final
-	// destination. A replacement @mention is ambiguous whether it
-	// follows a space or a line break. Keep both layouts paired so
-	// evidence links and new destinations are evaluated consistently.
+	// Reporters sometimes deliberately omit the contact. Match the
+	// entire comment between moderator requests against the source
+	// without its addresses. Partial matches cannot remove a new offer.
+	redacted := strings.Fields(original)
+	redacted = slices.DeleteFunc(redacted, singleDestination.MatchString)
+	plain := " " + strings.ToLower(strings.Join(redacted, " ")) + " "
+	if len(redacted) > 0 {
+		start := 0
+		matchBody := func(end int) {
+			part := copySource(reportPrefix.ReplaceAllString(text[start:end], ""))
+			if (invitationVerb.MatchString(part) || hiringVoice.MatchString(part)) &&
+				strings.Contains(plain, " "+strings.ToLower(part)+" ") {
+				add(part)
+			}
+		}
+		for _, req := range detection.RemovalRequests(text) {
+			matchBody(req[0])
+			start = req[1]
+		}
+		matchBody(len(text))
+	}
+	keep, shared := alignReportContacts(original, text, view, offsets, add)
 	paired := make(map[string]bool)
-	addSentence := func(part string) {
-		s := copySource(part)
-		add(s)
-		if i := strings.LastIndexByte(s, ' '); i > 0 && singleDestination.MatchString(s[i+1:]) {
-			pitch := reportSource(s[:i])
-			if invitationVerb.MatchString(pitch) || hiringVoice.MatchString(pitch) {
-				paired[pitch] = true
-				add(pitch)
-			}
-		}
-	}
-	// Match a complete offer before considering its sentences separately.
-	// A heading, price and contact may each occupy a different line.
-	// End the block at its first address to avoid borrowing a later one.
-	var sentences []string
-	pos, lead := 0, -1
-	visit := func(end int) {
-		start := pos
-		pos = end
-		part := strings.TrimSpace(raw[start:end])
-		if part == "" {
-			return
-		}
-		sentences = append(sentences, part)
-		if lead < 0 && (hiringVoice.MatchString(part) || detection.IsVPNHeading(reportSource(part))) {
-			lead = start
-		}
-		if lead >= 0 && (invitationHandle.MatchString(part) || messageURLPattern.MatchString(part)) {
-			if lead < start {
-				addSentence(raw[lead:end])
-			}
-			lead = -1
-		}
-	}
-	for _, end := range sentenceEnd.FindAllStringIndex(raw, -1) {
-		visit(end[1])
-	}
-	visit(len(raw))
 	var previous string
-	for _, part := range sentences {
-		dest := reportSource(part)
-		if previous != "" && singleDestination.MatchString(reportAddress(dest)) {
-			paired[copySource(previous)] = true
-			add(copySource(previous + " " + dest))
+	for _, part := range sentenceEnd.Split(raw, -1) {
+		dest := copySource(part)
+		if dest == "" {
 			continue
 		}
-		addSentence(previous)
-		previous = part
+		if previous != "" && singleDestination.MatchString(dest) {
+			paired[previous] = true
+			add(previous + " " + dest)
+			continue
+		}
+		add(previous)
+		previous = dest
 	}
-	addSentence(previous)
+	add(previous)
 	// Require a complete token while choosing the alternative. If
 	// @store was extended to @store_bot, fall back to the invitation
 	// before the handle just as for a completely different contact.
@@ -277,12 +343,12 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	if err != nil {
 		return nil
 	}
-	var shared []prefixSpan
+	pattern.Longest()
 	var copied bool
 	keepUntil := 0
 	for _, match := range pattern.FindAllStringSubmatchIndex(view, -1) {
 		lo, hi := offsets[match[2]], offsets[match[3]]
-		if lo < keepUntil {
+		if lo < keepUntil || slices.ContainsFunc(keep, func(span [2]int) bool { return lo < span[1] && hi > span[0] }) {
 			continue
 		}
 		before, after := text[:lo], text[hi:]
@@ -469,7 +535,10 @@ func nextReportTerm(text string) (term, rest string) {
 // invitation must bind the product and contact within one sentence.
 func invitationExtensionLen(before, source, after string, paired bool) int {
 	if invitationVerb.MatchString(source) || (paired && hiringVoice.MatchString(source)) {
-		next := strings.TrimLeft(after, " ,:;–—-!?.…\t\r\n")
+		next := strings.TrimLeftFunc(after, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) ||
+				unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Cf, r) || (unicode.IsPunct(r) && r != '@' && r != '_')
+		})
 		gap := len(after) - len(next)
 		if url := messageURLPattern.FindStringIndex(next); url != nil && url[0] == 0 {
 			if evidenceDestination(next, paired) {
@@ -478,8 +547,7 @@ func invitationExtensionLen(before, source, after string, paired bool) int {
 			return gap + url[1]
 		}
 		if addressed.MatchString(next) {
-			// A handle replacing the original destination occupies
-			// its own line. Further prose belongs to the complaint.
+			// Contact-only lines may also occur after a partial quote.
 			contact := next
 			if sep := sentenceEnd.FindStringIndex(next); sep != nil {
 				contact = next[:sep[0]]
