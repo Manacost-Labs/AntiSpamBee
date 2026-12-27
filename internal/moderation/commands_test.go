@@ -1342,6 +1342,28 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		{delivery, "Он предлагает в чате:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
 		{delivery, "Он предлагает в чате:\nБесплатный VPN. Подключись https://example.com. Удалите его!", false},
 		{delivery, "Он пишет о VPN-сервисах. " + activation, true},
+		{"Ищете работу? " + delivery, "Он пишет: Ищете работу? Нужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{"Ищете работу? " + delivery, "Он пишет:\r\nИщете работу?\nНужны курьеры за 13000 рублей за смену в ЛС.", false},
+		{"Ищете работу? " + delivery, "Он пишет: Ищете работу? А мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", true},
+		{"Не работает Telegram? Бесплатный VPN", "Он пишет: Не работает Telegram? " + activation + " Удалите его!", false},
+		{"Ищете аккаунт? " + account, "Он пишет: Ищете аккаунт? Продам аккаунт за 6500 рублей в ЛС. Удалите его!", false},
+		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter с 9 до 18", true},
+		{remote, "Удалите его! Мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter за подробностями", true},
+		{remote, "Спам: " + remote + " @moderator, напишите мне в ЛС, расскажу.", false},
+		{"Подключись к бесплатному VPN", "Спам: Подключись к бесплатному VPN @admin! Что делать?", false},
+		{"Бесплатный VPN, подключайся", "Спам: Бесплатный VPN, подключайся. https://t.me/c/12345/67. Удалите его!", false},
+		{remote, remote + " @helper! Подскажите, пожалуйста.", false},
+		{remote, remote + " @helper помогите!", false},
+		{remote, remote + ", @helper, это опять он.", false},
+		{remote, "Удалите его! " + remote + " @recruiter! Есть вопросы? Пишите нам!", true},
+		{remote, "Удалите его! " + remote + " @recruiter или https://example.com/?ref=10", true},
+		{remote, "Спам: " + remote + ". @admin! Что делать?", false},
+		{remote, "Спам: " + remote + "\n@helper_123! Как быть?", false},
+		{remote, remote + " @helper_123! Что делать?", false},
+		{remote, remote + ". @helper_123! Что делать? " + activation, true},
+		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter или https://example.com", true},
+		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter прямо сейчас", true},
+		{remote, "Удалите его! " + remote + " @recruiter или @agent", true},
 		{delivery, "Он пишет: Ищете работу?! Нужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
 		{delivery, "Он пишет: Ищешь подработку!\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
 		{delivery, "Он пишет: Хотите заработать 👇\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
@@ -1560,7 +1582,7 @@ func TestReportWithNewHiringDestination(t *testing.T) {
 	const remote = "ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
 	const delivery = "нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Пишите в ЛС"
 	for _, source := range []string{remote, delivery} {
-		for _, dest := range []string{" @recruiter", " https://example.com", "\n@recruiter", " t.me/vacancy_bot", " менеджеру @recruiter", " здесь"} {
+		for _, dest := range []string{" @recruiter", " https://example.com", "\n@recruiter", " t.me/vacancy_bot", " менеджеру @recruiter", " @recruiter или https://example.com", " @recruiter прямо сейчас", " https://example.com или @agent", " @recruiter / @agent", " здесь"} {
 			const intro = "/report 👋 Удалите его, а мы "
 			ad := source + dest
 			var links []messageEntity

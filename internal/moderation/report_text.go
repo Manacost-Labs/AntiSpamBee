@@ -110,6 +110,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 	add(original)
 	// Keep an invitation and the destination on its next line together.
 	// Matching the invitation first would strip the pitch from a new URL.
+	paired := make(map[string]bool)
 	var previous string
 	pos := 0
 	visit := func(end int) {
@@ -121,6 +122,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		dest := reportSource(part)
 		if previous != "" && len(strings.Fields(dest)) == 1 &&
 			(messageURLPattern.MatchString(dest) || invitationHandle.MatchString(dest)) {
+			paired[reportSource(previous)] = true
 			add(previous + " " + dest)
 			add(reportSource(previous) + " " + dest)
 			return
@@ -137,7 +139,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 	if err != nil {
 		return false
 	}
-	var sharedPrefix bool
+	var sharedPrefix, copied bool
 	for _, match := range pattern.FindAllStringIndex(text, -1) {
 		before, after := text[:match[0]], text[match[1]:]
 		prev, _ := utf8.DecodeLastRuneInString(before)
@@ -170,7 +172,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		if reportedDestination.MatchString(source) && hiringVoice.MatchString(u[:start].Visible()) {
 			continue
 		}
-		if hiringVoice.MatchString(source) && extendsHiringContact(fragment, after, u, start+length, added) {
+		if hiringVoice.MatchString(source) && extendsHiringContact(before, fragment, after, u, start+length, added) {
 			continue
 		}
 		if overlapsLink(added, start, start+length) {
@@ -189,7 +191,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 				continue
 			}
 		}
-		if (len(urls) == 0 && extendsInvitation(before, source, after)) ||
+		if (len(urls) == 0 && extendsInvitation(before, source, after, paired[source])) ||
 			(!fullSource && (wordCount == 1 || reportLabel.MatchString(before)) && continuesOffer(after)) {
 			// A new destination on a direct invitation is independent.
 			// A mention alone could address either the seller or a moderator.
@@ -197,10 +199,14 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 			continue
 		}
 		u.Remove(start, length)
+		copied = true
 		// A second use of a short product name may belong to a new ad.
 		if !fullSource && source == original {
 			break
 		}
+	}
+	if copied {
+		maskCopiedQuestions(u, text)
 	}
 	return sharedPrefix
 }
@@ -226,22 +232,27 @@ var (
 // A short product name may occur inside a fresh invitation. Look for an
 // authored activation verb plus a destination within the same sentence.
 // If the verb itself was copied, require a new destination directly after it.
-func extendsInvitation(before, source, after string) bool {
+func extendsInvitation(before, source, after string, paired bool) bool {
 	before = before[strings.LastIndexAny(before, "!?…\r\n.")+1:]
 	// Check an immediate continuation before cutting at sentence or
 	// line boundaries. Identical destinations matched as a whole above.
 	if invitationVerb.MatchString(source) {
 		next := strings.TrimLeft(after, " ,:;–—-!?.…\t\r\n")
 		if url := messageURLPattern.FindStringIndex(next); url != nil && url[0] == 0 {
-			return true
+			return !postReference.MatchString(next[:url[1]])
 		}
-		// A handle on its own line can replace a URL. An address in
-		// "@admin забаньте его" is part of the moderator request.
-		if end := sentenceEnd.FindStringIndex(next); end != nil {
-			next = next[:end[0]]
-		}
-		if handle := invitationHandle.FindString(next); handle != "" && handle == reportSource(next) {
-			return true
+		if addressed.MatchString(next) {
+			// When the original has a destination on its own line,
+			// a different contact in that slot replaces it. The exact
+			// pair would already have matched as a whole.
+			if paired {
+				line, _, _ := strings.Cut(next, "\n")
+				if i := sentenceEnd.FindStringIndex(line); i != nil {
+					line = line[:i[0]]
+				}
+				return sellerAddresses(line)
+			}
+			return sellerAddresses(next)
 		}
 	}
 	if end := sentenceEnd.FindStringIndex(after); end != nil {
@@ -492,22 +503,50 @@ var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
 // must overlap or directly follow the vacancy, not a later comment.
 const recruiterLabel = `(?:контакты?|ссылка|менеджеру|рекрутеру|менеджер|рекрутер|писать|пишите|здесь|сюда|по ссылке|для связи|связь)`
 
-var recruiterDestination = regexp.MustCompile(`(?i)^(?:` + recruiterLabel + `(?: в лс)?[\s:—-]+)?(?:` + salesHandle + `|` + messageURLPattern.String() + `)$`)
+var saleAddress = `(?:` + salesHandle + `|` + messageURLPattern.String() + `)`
 
-func extendsHiringContact(fragment, after string, u telegramapi.TextMask, end int, added []messageEntity) bool {
-	// A bare address followed by a complaint can be the moderator's
-	// handle. Do not combine it with the copied vacancy as local proof.
-	next := strings.TrimLeftFunc(after, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(".,:;–—-", r)
-	})
-	if i := sentenceEnd.FindStringIndex(next); i != nil {
-		if reportNarrative(next[i[1]:]) {
-			return false
-		}
-		next = next[:i[0]]
+var (
+	recruiterDestination = regexp.MustCompile(`(?i)^(?:` + recruiterLabel + `(?: в лс)?[\s:—-]+)?` + saleAddress + `(?:$|[^\pL\pN_])`)
+	// A handle followed by free-form commentary may address a moderator.
+	// Require the rest to continue the contact list or the invitation.
+	addressList = regexp.MustCompile(`(?i)^` + salesHandle + `(?:[\s,;/|]+(?:(?:или|и|либо)\s+)?` + saleAddress + `)*(?:[\s,]+(?:прямо )?(?:сейчас|сегодня|срочно))?$`)
+)
+
+// Bind only a complete list of contacts to a copied solicitation.
+// Further prose is a separate comment unless it explicitly continues
+// the invitation. In particular a request to reply is ambiguous.
+func sellerAddresses(next string) bool {
+	if postReference.MatchString(next) || reportNarrative(next) {
+		return false
 	}
-	if recruiterDestination.MatchString(next) && !postReference.MatchString(next) {
+	if addressList.MatchString(reportSource(next)) {
 		return true
+	}
+	first := sentenceEnd.FindStringIndex(next)
+	if first == nil || !addressList.MatchString(reportSource(next[:first[0]])) {
+		return false
+	}
+	rest := next[first[1]:]
+	second := sentenceEnd.FindStringIndex(rest)
+	return second != nil && supportQuestion.MatchString(reportSource(rest[:second[0]])) &&
+		directContact.MatchString(rest[second[1]:])
+}
+
+// An explicit change of speaker before the vacancy establishes who
+// is hiring even when the new address includes hours or other prose.
+var hiringSubject = regexp.MustCompile(`(?i)(?:^|[.!?…\r\n,;—–])\s*(?:(?:а|но|зато)\s+)?(?:мы|я|нам|мне|у нас|у меня)\s+$`)
+
+func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask, end int, added []messageEntity) bool {
+	// A full stop ends a contact instruction. A newline can be its layout.
+	next := strings.TrimLeftFunc(after, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(",:;–—-", r)
+	})
+	contact := next
+	if i := sentenceEnd.FindStringIndex(next); i != nil {
+		contact = next[:i[0]]
+	}
+	if recruiterDestination.MatchString(contact) && !postReference.MatchString(contact) {
+		return !addressed.MatchString(contact) || hiringSubject.MatchString(before) || sellerAddresses(next)
 	}
 	for _, link := range added {
 		if link.Offset >= end && link.Offset < len(u) && link.Length > 0 && link.Length <= len(u)-link.Offset &&
@@ -775,6 +814,32 @@ func (p *reportedPassage) prefix(sentence string) int {
 		p.lead = introducedTopic(sentence)
 	}
 	return prefix
+}
+
+// Use the intact wording for attribution only. Removing a copied
+// question before parsing it would lose the subject of its answer.
+func maskCopiedQuestions(u telegramapi.TextMask, intact string) {
+	if at, _ := detection.OfferAttribution(intact); at < 0 {
+		return
+	}
+	// The same passage parser handles topic changes, a new speaker and
+	// requests to moderators. Do not extend an ordinary copied statement.
+	inQuestion := false
+	visitReportClauses(telegramapi.NewTextMask(intact), intact, func(sentence string, offset, prefix int) {
+		if prefix == 0 {
+			inQuestion = false
+			return
+		}
+		n := unitsLen(sentence[:prefix])
+		if _, end := detection.OfferAttribution(sentence[:prefix]); end >= 0 {
+			tail := offset + unitsLen(sentence[:end])
+			inQuestion = questionLead(sentence[:prefix]) && slices.Contains(u[tail:offset+n], 0)
+		}
+		if inQuestion {
+			u.Remove(offset, n)
+		}
+		inQuestion = inQuestion && prefix == len(sentence)
+	})
 }
 
 // Both explicit reports and moderator requests use the same boundaries.
