@@ -377,7 +377,7 @@ var (
 // selling or a new call to action, even for an otherwise complete listing.
 var (
 	reportAccount = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:аккаунт\pL*|акк(?:а|и|ов)?|уч[её]тк\pL*)(?:[^\pL]|$)`)
-	reportJob     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подработ\pL*|работ(?:[аыеу]|ой|[её]нк\pL*)|курьер\pL*|ваканси\pL*|заработ\pL*|найм\pL*|за смену|за рейс)(?:[^\pL]|$)`)
+	reportJob     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подработ\pL*|работ(?:[аыеу]|ой|[её]нк\pL*)|курьер\pL*|сотрудник\pL*|менеджер\pL*|водител\pL*|траффер\pL*|ваканси\pL*|заработ\pL*|найм\pL*|за смену|за рейс)(?:[^\pL]|$)`)
 	reportVPN     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:vpn|впн)(?:[^\pL]|$)`)
 )
 
@@ -404,10 +404,16 @@ func topicsOf(original, reply string) reportTopics {
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: original})
 	has := func(reason string) bool { return slices.Contains(signal.ReasonCodes, reason) }
 	topics.account = topics.account || has(detection.ReasonAccountTrade)
-	topics.job = topics.job || has(detection.ReasonMassJobOffer) ||
-		has(detection.ReasonInformalJobOffer) || slices.Contains(signal.MatchedRules, "MESSAGE_AD_SHORT_SOLICITATION")
+	topics.job = topics.job || jobSignal(signal)
 	topics.vpn = topics.vpn || has(detection.ReasonVPNPromotion)
 	return topics
+}
+
+func jobSignal(signal detection.Signal) bool {
+	return slices.Contains(signal.ReasonCodes, detection.ReasonMassJobOffer) ||
+		slices.Contains(signal.ReasonCodes, detection.ReasonRecruitmentSpam) ||
+		slices.Contains(signal.ReasonCodes, detection.ReasonInformalJobOffer) ||
+		slices.Contains(signal.MatchedRules, "MESSAGE_AD_SHORT_SOLICITATION")
 }
 
 func (topics reportTopics) standaloneListing(listing string) bool {
@@ -452,18 +458,59 @@ func directsToSeller(sentence string) bool {
 	return before == "" || saleLabel.MatchString(before)
 }
 
+// Distinguish an addressee from a recruiter named in the contact
+// instructions. Ignore only the latter when looking for moderator cues.
+// The original words and the destination stay available for screening.
+const staffRole = `(?:админ(?:истратор)?|модератор)`
+
+var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
+	`(?:(?:на)?пиши(?:те)?|(?:на)?писать|обращай(?:ся|тесь) к|связь с)\s+(?:наш(?:ему|им)\s+)?` + staffRole + `(?:у|ом)|` +
+	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)[\s:—-]+` + salesHandle)
+
+func moderatorRequest(text string) bool {
+	return reportRequest.MatchString(staffContact.ReplaceAllString(detection.WithoutSalesAssurances(text), " "))
+}
+
+// Attribution belongs to the sentence being reported, not to an
+// independent pitch that may follow it.
+var thirdPartyOffer = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
+	`по (?:его|е[её]|их) словам|(?:по словам|со слов) (?:автора|пользователя)|` +
+	`в (?:его |е[её] |их )(?:объявлении|сообщении|посте)|` +
+	`рекламиру(?:ет|ют)|рекламировал[аи]?|говор(?:ит|ят)|пишет|пишут|написал[аи]?|сказал[аи]?|сказано|написано` +
+	`)(?:$|[^\pL])`)
+
 func reportNarrative(text string) bool {
-	return reportRequest.MatchString(detection.WithoutSalesAssurances(text)) || reportedContact.MatchString(text) || lossNarrative.MatchString(text) ||
+	return moderatorRequest(text) || reportedContact.MatchString(text) || lossNarrative.MatchString(text) ||
 		proofLabel.MatchString(text) || negatedInvitation.MatchString(text) || sourceOwner.MatchString(text) ||
 		(addressed.MatchString(text) && saleLabel.MatchString(text))
 }
 
-// Distinguish an author's hiring statement from a paraphrase of
-// the reported job. A price and "писать в ЛС" alone are ambiguous.
-var hiringVoice = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
-	`(?:ищу|ищем|набираю|набираем|требуются|требуется|нужны|нанимаю|нанимаем) (?:люди|людей|человек|сотрудник|команд|работник|курьер|ребят|водител|менеджер)|` +
-	`(?:у (?:меня|нас) (?:есть )?|есть |предлага(?:ю|ем) )(?:(?:быстрая|легкая|лёгкая|разовая) )?(?:подработк|работ)` +
+// A classifier can confirm the subject of a complaint, not who made
+// the offer. Require the hiring statement to open a sentence of its own.
+// In particular, "нужны курьеры" embedded in a paraphrase is not enough.
+var hiringVoice = regexp.MustCompile(`(?i)(?:^|[.!?…\r\n])[\s\p{So}]*` +
+	`(?:(?:всем привет|приветствую|добрый день|срочно|сейчас|мы|я|а я|а мы|нам|мне|в нашу команду)[,!\s]+)*` +
+	`(?:(?:ищу|ищем|набираю|набираем|требуются|требуется|нужны|нужен|нанимаю|нанимаем|набор)\s+(?:\d+\s+)?(?:люди|людей|человек|сотрудник|команд|работник|курьер|ребят|водител|менеджер|траффер)|` +
+	`(?:у (?:меня|нас) (?:есть )?|есть |предлага(?:ю|ем) )(?:(?:быстрая|легкая|лёгкая|разовая) )?(?:подработк|работ)|` +
+	`(?:даю|даем|даём|дам|предлагаю) ворк` +
 	`)\pL*(?:[^\pL]|$)`)
+
+var speakerChange = regexp.MustCompile(`(?i)[,;—–]\s*(?:а|но)\s+(?:я|мы|у меня|у нас)\s+`)
+
+// An imperative introduced as another person's words is still evidence
+// for the report. Stop at an explicit switch back to the speaker. A
+// reference after a hiring pitch cannot retroactively attribute it.
+func attributedPrefix(sentence string) int {
+	at := thirdPartyOffer.FindStringIndex(sentence)
+	if at == nil || hiringVoice.MatchString(sentence[:at[0]]) || ownTrade.MatchString(sentence[:at[0]]) {
+		return 0
+	}
+	if next := speakerChange.FindStringIndex(sentence[at[0]:]); next != nil {
+		rest := strings.TrimLeft(sentence[at[0]+next[0]:], ",;—– \t")
+		return len(sentence) - len(rest)
+	}
+	return len(sentence)
+}
 
 // Evaluate a whole passage: a position, rate and call to action may
 // occupy different sentences. A service verb such as "сделаю" only
@@ -478,24 +525,22 @@ func (topics reportTopics) independentOffer(passage string, hasLink bool) bool {
 	if signal.EvidenceCoverage < .5 || signalScore(signal) < .9 {
 		return false
 	}
-	// A link in a paraphrase may simply point to the reported post.
-	// Neither a reference nor a changed amount establishes authorship
-	// of the original offer. Keep independent hiring and sales pitches.
-	shared := topics.shared(passage)
-	if (hasLink && !shared) || slices.Contains(signal.MatchedRules, "MESSAGE_AD_JOB_01") {
+	// Recruitment rules describe the pitch, even when it is repeated
+	// by a victim. Apply the same ownership test to every job detector
+	// before considering the strength of the rule or any links.
+	if topics.job && jobSignal(signal) {
+		return hiringVoice.MatchString(passage)
+	}
+	if hasLink && !topics.shared(passage) {
 		return true
 	}
 	for _, reason := range signal.ReasonCodes {
 		switch reason {
 		case detection.ReasonMassJobOffer:
-			if hiringVoice.MatchString(strings.Join(strings.Fields(passage), " ")) {
+			if hiringVoice.MatchString(passage) || slices.Contains(signal.MatchedRules, "MESSAGE_AD_JOB_01") {
 				return true
 			}
-		case detection.ReasonInformalJobOffer:
-			if !shared || hiringVoice.MatchString(passage) {
-				return true
-			}
-		case detection.ReasonRecruitmentSpam, detection.ReasonServiceOffer,
+		case detection.ReasonRecruitmentSpam, detection.ReasonInformalJobOffer, detection.ReasonServiceOffer,
 			detection.ReasonEducationDocumentOffer,
 			detection.ReasonOpaqueTradeOffer, detection.ReasonAdultContent:
 			return true
@@ -517,7 +562,7 @@ func (topics reportTopics) separateProof(u telegramapi.TextMask, offset int, sen
 		return false
 	}
 	offer := func(s string) bool {
-		if reportNarrative(s) {
+		if reportNarrative(s) || attributedPrefix(s) > 0 {
 			return false
 		}
 		// "Обращайтесь ко мне, скрины дам" invites evidence requests.
@@ -557,7 +602,7 @@ func (topics reportTopics) separateProof(u telegramapi.TextMask, offset int, sen
 func maskReportNarrative(u telegramapi.TextMask, original string, links []messageEntity) bool {
 	text := u.Visible()
 	topics := topicsOf(original, text)
-	if !reportNarrative(text) && !topics.shared(text) {
+	if !reportNarrative(text) && !topics.shared(text) && !thirdPartyOffer.MatchString(text) {
 		return false
 	}
 	start, offset, passageStart := 0, 0, 0
@@ -578,6 +623,14 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 	}
 	visit := func(end int) {
 		sentence := text[start:end]
+		if prefix := attributedPrefix(sentence); prefix > 0 {
+			finish()
+			n := unitsLen(sentence[:prefix])
+			u.Remove(offset, n)
+			offset += n
+			passageStart = offset
+			sentence = sentence[prefix:]
+		}
 		n := unitsLen(sentence)
 		narrative := reportNarrative(sentence)
 		affirmative := negatedInvitation.ReplaceAllString(sentence, " ")
@@ -614,7 +667,7 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 // on the normal classifier path. A complaint need not include a copy.
 func reportComment(text string, hasEvidence bool) bool {
 	contact := invitationHandle.MatchString(text) || reportContact.MatchString(text)
-	request := reportRequest.MatchString(detection.WithoutSalesAssurances(text))
+	request := moderatorRequest(text)
 	affirmative := negatedInvitation.ReplaceAllString(text, " ")
 	hasSalesIntent := sellerVoice.MatchString(affirmative) || saleLabel.MatchString(affirmative)
 	if messageURLPattern.MatchString(text) || continuesOffer(text) ||

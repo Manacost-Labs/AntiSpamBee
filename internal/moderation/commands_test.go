@@ -1286,3 +1286,82 @@ func TestAmbiguousReportPrefixNeedsCorroboration(t *testing.T) {
 		}
 	}
 }
+func TestReportRecruitmentAuthorship(t *testing.T) {
+	const remote = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	const delivery = "Нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Пишите в ЛС"
+	const account = "Продам аккаунт за 5000 рублей"
+	const hiring = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите нашему администратору @recruiter"
+	const reported = "По его словам нужны курьеры за 13000 рублей за смену в ЛС."
+	for _, tc := range []struct {
+		source, tail string
+		promoting    bool
+	}{
+		{remote, "Ему нужны сотрудники, свободный график, 5000 рублей в день, пишите в ЛС.", false},
+		{remote, "Говорит, что требуются менеджеры, оплата 5500 рублей в день, писать в ЛС.", false},
+		{remote, "Он снова ищет сотрудников: требуются менеджеры, оплата 5500 рублей в день, писать в ЛС.", false},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, наш администратор @recruiter, пишите в ЛС", true},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, контакт: администратор @recruiter", true},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, подробности в посте https://example.com", true},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, подробности в сообщении https://example.com", true},
+		{remote, "Удалите его! Нам нужны курьеры. Оплата 13000 рублей за смену. Пишите в ЛС.", true},
+		{remote, "Он опять рекламирует бесплатный VPN, подключайся https://example.com. Удалите его!", false},
+		{remote, "Он пишет: Подключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{remote, "По его словам, подключайся к бесплатному VPN https://example.com. Удалите его!", false},
+		{remote, "Он говорит: продам аккаунт за 5000 рублей в ЛС. Удалите его!", false},
+		{remote, "Он опять рекламирует набор сотрудников, а я продаю аккаунты за 6500 рублей в ЛС", true},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа за 5000 рублей в день, всё написано в посте https://example.com", true},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа за 5000 рублей в день, пишите в лс, говорят это не скам!", true},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день. Контакт: наш администратор @recruiter", true},
+		{remote, "Он рекламирует набор сотрудников. Подключи бесплатный VPN https://example.com", true},
+		{remote, "Он рекламирует набор сотрудников. Нужны курьеры. Оплата 13 000 рублей за смену. Интересны детали?", true},
+		{remote, "Он опять рекламирует: нужны люди для доставки заказов за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{remote, "Он рекламирует набор сотрудников. Пишет, что нужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{remote, "Он опять рекламирует набор сотрудников на удаленную работу за 5000 рублей в день. Вот его сообщение https://t.me/c/12345/67. Удалите его!", false},
+		{delivery, reported + " Удалите его!", false},
+		{delivery, "По её словам, нужны курьеры за 13000 рублей за смену в ЛС.", false},
+		{remote, "В его объявлении набор сотрудников на удаленную работу за 5000 рублей в день", false},
+		{delivery, "В объявлении сказано, что нужны курьеры за 13000 рублей за смену в ЛС", false},
+		{delivery, "Ему нужны курьеры. Оплата 13 000 рублей за смену в ЛС. Удалите его!", false},
+		{remote, "Рекламирует набор сотрудников на удаленную работу, 5000 рублей в день. Пожалуйста, удалите!", false},
+		{remote, "Он опять рекламирует набор сотрудников на удаленную работу за 5000 рублей в день, пишите администратору @moderator. Удалите его!", false},
+		{account, "Он опять рекламирует набор сотрудников на удаленную работу за 5000 рублей в день. Удалите его!", false},
+		{"Привет", "Удалите его! " + hiring, true},
+		{delivery, "Удалите его! " + hiring, true},
+		{delivery, reported + " Удалите его! " + hiring, true},
+		{remote, "Удалите его! Нужны курьеры. Оплата 13000 рублей за смену. Пишите в ЛС.", true},
+		{remote, "Удалите его! Срочно ищем сотрудников, удаленная работа, 6000 рублей в день, пишите нашему менеджеру @agent", true},
+		{delivery, "Удалите его! Набор сотрудников на удаленную работу, 6500 рублей в день, пишите в ЛС", true},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день. Пишите нашему администратору @recruiter", true},
+	} {
+		for _, chat := range []int64{-1001, -1002} {
+			for _, score := range []float64{0, .96} {
+				st := &recordingStore{}
+				model := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, score, .96, 1)}
+				p, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(),
+					WithContentAnalyzer(model, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, model),
+					WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := &commandStoreStub{}
+				r, err := NewCommandRouter(cmd, &commandTelegramStub{}, p, 501, "AntiSpamBeeBot")
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, "/report "+tc.tail, tc.source))
+				if err = r.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				kept := messageContent(event.Payload).Text
+				if tc.promoting {
+					if cmd.reportedUser != 0 || !hasAction(st.outcome, ActionDeleteMessage) || !hasAction(st.outcome, ActionBanUser) ||
+						strings.Contains(kept, "По его словам") || (strings.Contains(tc.tail, "@recruiter") && !strings.Contains(kept, "@recruiter")) {
+						t.Errorf("group=%d score=%.2f own offer %q retained=%q report=%d decision=%s", chat, score, tc.tail, kept, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
+					}
+				} else if cmd.reportedUser != 19 || len(st.outcome.Actions) != 0 || kept != "" {
+					t.Errorf("group=%d score=%.2f complaint %q retained=%q report=%d decision=%s", chat, score, tc.tail, kept, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
+				}
+			}
+		}
+	}
+}
