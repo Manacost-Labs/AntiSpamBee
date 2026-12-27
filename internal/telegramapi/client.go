@@ -111,6 +111,10 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 	if err := c.call(ctx, "getChat", struct {
 		ChatID int64 `json:"chat_id"`
 	}{ChatID: userChat.PersonalChat.ID}, &channel); err != nil {
+		profile.PersonalChannel = &detection.PersonalChannel{
+			Title:    userChat.PersonalChat.Title,
+			Username: userChat.PersonalChat.Username,
+		}
 		return profile, fmt.Errorf("get Telegram personal channel: %w", err)
 	}
 

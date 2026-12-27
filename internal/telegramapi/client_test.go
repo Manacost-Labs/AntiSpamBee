@@ -600,6 +600,8 @@ func TestPreserveChannelWhenPostsUnavailable(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		switch body.ChatID {
+		case 43:
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"personal_chat":{"id":-1002,"title":"Summary","username":"example"}}}`))
 		case 42:
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"personal_chat":{"id":-1001}}}`))
 		case -1001:
@@ -617,5 +619,10 @@ func TestPreserveChannelWhenPostsUnavailable(t *testing.T) {
 	p, err := c.FetchProfile(context.Background(), 42)
 	if err == nil || p.PersonalChannel == nil || p.PersonalChannel.Title != "Title" || p.PersonalChannel.Description != "Description" {
 		t.Fatalf("missing channel or error: %+v %v", p, err)
+	}
+
+	p, err = c.FetchProfile(context.Background(), 43)
+	if err == nil || p.PersonalChannel == nil || p.PersonalChannel.Title != "Summary" || p.PersonalChannel.Username != "example" {
+		t.Fatalf("missing channel summary or error: %+v %v", p, err)
 	}
 }
