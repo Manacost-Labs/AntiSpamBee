@@ -2681,3 +2681,47 @@ func TestReportContactInstructionOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestReportCroppedComment(t *testing.T) {
+	for _, tc := range []struct{ pitch, end string }{
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", ", пишите в ЛС @recruiter"},
+		{"Бесплатный VPN, подключайся", " по ссылке https://example.com"},
+		{"Сделаю сайт за 5000 рублей", ", обращайтесь в ЛС"},
+	} {
+		source := tc.pitch + tc.end
+		for _, lead := range []string{"Ребята, ", "Модераторы, ", "Кто ещё видел, "} {
+			complaint := "/report " + lead + tc.pitch + " — опять он. Удалите его!"
+			checkReplyOwnership(t, source, complaint, true, false, "")
+			checkReplyOwnership(t, source, complaint+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+		}
+		for _, comment := range []string{" — опять он. Удалите его!", ", что делать?", ", просто слов нет", " — вы тоже такое видели?", " — уже в третий раз!"} {
+			complaint := "/report Это спам: " + tc.pitch + comment
+			checkReplyOwnership(t, source, complaint, true, false, "")
+			checkReplyOwnership(t, source, complaint+"\nПродам аккаунт за 6500 рублей в ЛС", false, true, "")
+		}
+	}
+	// The same initial words can also introduce a different rate or destination.
+	for _, tc := range []struct{ source, pitch string }{
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", "Ищем сотрудников, удаленная работа, 7000 рублей в день, пишите в ЛС @recruiter"},
+		{"Бесплатный VPN, подключайся по ссылке https://example.com", "Бесплатный VPN, подключайся прямо сейчас https://offer.example.net"},
+		{"Сделаю сайт за 5000 рублей, обращайтесь в ЛС", "Сделаю сайт за 6500 рублей, пишите в ЛС"},
+	} {
+		reply := "/report " + tc.pitch
+		kept, _, shared := authoredContent(reply, reportOrigin{Text: tc.source}, nil)
+		if kept != tc.pitch || shared {
+			t.Errorf("lost altered offer %q retained as %q shared=%v", tc.pitch, kept, shared)
+		}
+		checkReplyOwnership(t, tc.source, reply, false, true, "")
+	}
+}
+
+func TestReportSharedInbox(t *testing.T) {
+	for _, instruction := range []string{"обращайтесь в ЛС", "пишите мне в личку", "для связи обращайтесь в личные сообщения", "подробности в ЛС"} {
+		for _, sep := range []string{"\n", ". ", "\r\n"} {
+			source := "Запись на турнир" + sep + instruction
+			reply := "/report Сделаю сайт" + sep + instruction
+			checkReplyOwnership(t, source, reply, false, true, "")
+			checkReplyOwnership(t, source, "/report Это спам: "+source, true, false, "")
+		}
+	}
+}

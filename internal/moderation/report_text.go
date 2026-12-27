@@ -205,14 +205,25 @@ func offerContacts(words []string) []offerContact {
 // A cropped quotation can omit introductory text, but cannot begin
 // in the middle of another offer. Compare the lead in the same view as
 // the quoted words. Keep the original text for all UTF-16 offsets.
-func startsReportExcerpt(before string) bool {
+func startsReportExcerpt(before, excerpt string) bool {
 	lead := before[strings.LastIndexAny(before, ".!?…:\r\n")+1:]
 	if requests := detection.RemovalRequests(lead); len(requests) > 0 {
 		lead = lead[requests[len(requests)-1][1]:]
 	}
 	normalized, _ := reportCopyText(lead)
 	normalized = detection.TrimOfferDecoration(normalized)
-	return reportLabel.MatchString(addressed.ReplaceAllString(normalized, ""))
+	if reportLabel.MatchString(addressed.ReplaceAllString(normalized, "")) {
+		return true
+	}
+	// A bystander can address the group before citing a pitch. Allow
+	// neutral introductions only for a copied subject, never a shared
+	// rate or instructions, or a switch to an offer by "я" or "мы".
+	if hiringSubject.MatchString(before) || sellerVoice.MatchString(lead) || detection.HasServiceVerb(lead) ||
+		reportJob.MatchString(lead) || reportVPN.MatchString(lead) || reportAccount.MatchString(lead) {
+		return false
+	}
+	return (reportVPN.MatchString(excerpt) || reportJob.MatchString(excerpt) ||
+		reportAccount.MatchString(excerpt) || detection.HasServiceVerb(excerpt)) && reportComment(lead, true)
 }
 
 // A contact can occupy a whole sentence in both messages. Preserve it
@@ -227,7 +238,9 @@ func contactOfNewOffer(before, part string) bool {
 	// preceding offer, even when the source has the same contact line.
 	label := invitationHandle.ReplaceAllString(messageURLPattern.ReplaceAllString(part, ""), "")
 	instruction := reportContact.FindStringIndex(label)
-	if label != part && (instruction != nil && instruction[0] == 0 || !reportJob.MatchString(label)) &&
+	// An inbox instruction can be the entire destination, without a
+	// Telegram handle or external address.
+	if (label != part || instruction != nil) && (instruction != nil && instruction[0] == 0 || !reportJob.MatchString(label)) &&
 		!reportVPN.MatchString(label) && !reportAccount.MatchString(label) &&
 		!detection.HasServiceSubject(label) && !hiringVoice.MatchString(label) {
 		return true
@@ -277,8 +290,9 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 		lo := offsets[positions[j-size]]
 		// A shared contact instruction such as "по ссылке" or "пишите
 		// в ЛС" does not make an unrelated pitch a quotation.
-		if ((start > best.first || stop < best.index) && !startsReportExcerpt(text[:lo])) ||
-			contactOfNewOffer(text[:lo], strings.Join(reply[j-size:j+1], " ")) {
+		passage := strings.Join(reply[j-size:j+1], " ")
+		if ((start > best.first || stop < best.index) && !startsReportExcerpt(text[:lo], passage)) ||
+			contactOfNewOffer(text[:lo], passage) {
 			continue
 		}
 		end, last := best.index+1, j
@@ -453,7 +467,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		// Dropping an introduction only makes sense at the start of
 		// a reported passage. Two different offers can end with the
 		// same price, hours or contact instruction.
-		if (source == excerpt || source == cropped) && !startsReportExcerpt(before) {
+		if (source == excerpt || source == cropped) && !startsReportExcerpt(before, source) {
 			continue
 		}
 		urls := extractURLs(source)
@@ -474,7 +488,12 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 			// A partial quotation must end at a real boundary in the
 			// reply. Never cut the product off changed terms or links.
 			tail, next := nextReportTerm(after)
-			if tail != "" && !reportNarrative(tail) && !reportPrefix.MatchString(tail) {
+			// A comma or dash may introduce free-form commentary. Check
+			// the continuation on its own before lending it the excerpt.
+			// A changed price, contact or call to action keeps the subject.
+			if tail != "" && !reportNarrative(tail) && !reportPrefix.MatchString(tail) &&
+				(productPrice.MatchString(tail) || reportedTerms.MatchString(tail) ||
+					contactOfNewOffer(fragment, tail) || !reportComment(tail, true)) {
 				continue
 			}
 			// A contact can follow a sentence break. A new recruiter's
