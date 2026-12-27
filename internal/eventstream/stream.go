@@ -8,7 +8,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-const telegramDuplicateWindow = 7 * 24 * time.Hour
+const (
+	telegramDuplicateWindow = 7 * 24 * time.Hour
+	telegramStreamMaxBytes  = 512 << 20 // 512 MiB ceiling against worker-down floods
+)
 
 type streamManager interface {
 	CreateOrUpdateStream(context.Context, jetstream.StreamConfig) (jetstream.Stream, error)
@@ -32,6 +35,8 @@ func EnsureTelegramStream(ctx context.Context, manager streamManager, stream, su
 		Retention:  jetstream.WorkQueuePolicy,
 		Storage:    jetstream.FileStorage,
 		Replicas:   1,
+		MaxBytes:   telegramStreamMaxBytes,
+		MaxAge:     telegramDuplicateWindow,
 		Duplicates: telegramDuplicateWindow,
 	})
 	if err != nil {

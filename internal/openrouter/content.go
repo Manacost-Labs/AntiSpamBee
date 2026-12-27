@@ -43,6 +43,7 @@ type contentImage struct {
 // request, then checks that evidence belongs to the corresponding input.
 func (c *Client) AnalyzeContent(ctx context.Context, input detection.SemanticAdContent) []detection.Signal {
 	if c.contentFallback != nil && c.now().UnixNano() < c.retryAppServerAfter.Load() {
+		c.appServerFallbacks.Add(1)
 		return c.contentFallback.AnalyzeContent(ctx, input)
 	}
 	sources := contentSources(input)
@@ -53,6 +54,7 @@ func (c *Client) AnalyzeContent(ctx context.Context, input detection.SemanticAdC
 	verdicts, model, err := c.classifyContent(ctx, sources, input.Message.HasLink, images)
 	if err != nil {
 		if c.contentFallback != nil && ctx.Err() == nil {
+			c.appServerFallbacks.Add(1)
 			c.retryAppServerAfter.Store(c.now().Add(appServerRetryDelay).UnixNano())
 			return c.contentFallback.AnalyzeContent(ctx, input)
 		}

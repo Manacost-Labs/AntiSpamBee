@@ -39,6 +39,14 @@ type Client struct {
 	appServer           bool
 	contentFallback     *Client
 	retryAppServerAfter atomic.Int64
+	appServerFallbacks  atomic.Uint64
+}
+
+// AppServerFallbacks returns the number of content classifications routed to
+// the OpenRouter fallback because the local Codex App Server bridge failed or
+// was in cooldown.
+func (c *Client) AppServerFallbacks() uint64 {
+	return c.appServerFallbacks.Load()
 }
 
 // NewClient creates an OpenRouter Decisions API client.

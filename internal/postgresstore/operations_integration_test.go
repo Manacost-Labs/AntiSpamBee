@@ -453,7 +453,7 @@ func TestFailedReviewRecoveryAndModeratorReassignment(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE moderation_command_reply_outbox SET status='SENT', payload='{}'::jsonb WHERE event_id=$1 AND ordinal=1`, event.EventID); err != nil {
 		t.Fatal(err)
 	}
-	if dup, err := store.RecoverFailedReviewsForModerator(ctx, event.TenantID, modA); err != nil || dup != 0 {
+	if dup, err := store.RecoverPendingReviewsForChat(ctx, event.TenantID, group, modA); err != nil || dup != 0 {
 		t.Fatalf("already-sent card duplicated: dup=%d err=%v", dup, err)
 	}
 
@@ -503,6 +503,75 @@ func TestFailedReviewRecoveryAndModeratorReassignment(t *testing.T) {
 	}
 
 	// Clean up outbox rows left for this test event.
+	if _, err := pool.Exec(ctx, `DELETE FROM moderation_command_reply_outbox WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStuckActionWorkerDetectionActivityPurgeAndSignalTimestamp(t *testing.T) {
+	store, pool := commandTestStore(t)
+	ctx := context.Background()
+	const group, mod = int64(-100609975), int64(70025)
+	event := commandTestEvent(t, 904001)
+	if _, err := pool.Exec(ctx, `DELETE FROM moderation_events WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM message_activity WHERE chat_id=$1`, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := setCommunityModerator(ctx, pool, event.TenantID, group, mod); err != nil {
+		t.Fatal(err)
+	}
+	target := moderation.ActionTarget{Kind: moderation.TargetMessage, ChatID: group, UserID: 99, MessageID: 701}
+	score, confidence := 0.0, 0.92
+	// Zero CreatedAt must be defaulted to a real timestamp in RecordTerminal.
+	outcome := moderation.Outcome{
+		State: moderation.ProcessedReview, Target: target, QueueReview: true,
+		Decision: moderation.Decision{RecommendedAction: moderation.ActionReview, AuthorizedAction: moderation.ActionReview, AuthorizationReason: moderation.ReasonLocalOffer},
+		Evidence: &moderation.Evidence{Target: target, Policy: moderation.CommunityPolicy{ModeratorChatID: mod}, Message: detection.MessageContent{Text: "Продам ключи Steam за 500 рублей, пишите в ЛС"}},
+		Signals:  []detection.Signal{{SchemaVersion: "1", Detector: "behavior.spam", DetectorVersion: "v1", Category: "spam.behavior", Status: detection.StatusAvailable, Score: &score, Confidence: &confidence, Severity: detection.SeverityInfo}},
+	}
+	if err := store.RecordTerminal(ctx, event, outcome); err != nil {
+		t.Fatal(err)
+	}
+	var createdAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT created_at FROM detector_signals WHERE event_id=$1`, event.EventID).Scan(&createdAt); err != nil || createdAt.Year() < 2020 {
+		t.Fatalf("signal created_at = %v, err = %v", createdAt, err)
+	}
+
+	// Age the pending review outbox row >2m and verify OperationsStatus detects stalled action-worker.
+	if _, err := pool.Exec(ctx, `UPDATE moderation_command_reply_outbox
+		SET created_at=now()-interval '3 minutes', next_attempt_at=now()-interval '3 minutes'
+		WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+	status, err := store.OperationsStatus(ctx, group)
+	if err != nil || status.StuckReviews != 1 {
+		t.Fatalf("expected StuckReviews=1, got %+v err=%v", status, err)
+	}
+
+	// Verify PurgeExpiredEvidence purges message_activity older than 14 days while keeping recent rows.
+	oldEv := commandTestEvent(t, 904002)
+	recentEv := commandTestEvent(t, 904003)
+	if _, err := store.ObserveMessage(ctx, oldEv, target, detection.MessageContent{Text: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ObserveMessage(ctx, recentEv, target, detection.MessageContent{Text: "recent"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE message_activity SET observed_at=now()-interval '15 days' WHERE event_id=$1`, oldEv.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PurgeExpiredEvidence(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var oldCount, recentCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM message_activity WHERE event_id=$1`, oldEv.EventID).Scan(&oldCount); err != nil || oldCount != 0 {
+		t.Fatalf("old message_activity not purged: count=%d err=%v", oldCount, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM message_activity WHERE event_id=$1`, recentEv.EventID).Scan(&recentCount); err != nil || recentCount != 1 {
+		t.Fatalf("recent message_activity purged prematurely: count=%d err=%v", recentCount, err)
+	}
 	if _, err := pool.Exec(ctx, `DELETE FROM moderation_command_reply_outbox WHERE event_id=$1`, event.EventID); err != nil {
 		t.Fatal(err)
 	}

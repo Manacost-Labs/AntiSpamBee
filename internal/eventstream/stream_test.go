@@ -43,6 +43,12 @@ func TestEnsureTelegramStreamCreatesDurableWorkQueue(t *testing.T) {
 	if config.Duplicates != 7*24*time.Hour {
 		t.Fatalf("duplicate window = %s, want 7 days", config.Duplicates)
 	}
+	if config.MaxAge != 7*24*time.Hour {
+		t.Fatalf("max age = %s, want 7 days", config.MaxAge)
+	}
+	if config.MaxBytes != 512<<20 {
+		t.Fatalf("max bytes = %d, want %d", config.MaxBytes, 512<<20)
+	}
 }
 
 func TestEnsureTelegramStreamReturnsProvisioningFailure(t *testing.T) {

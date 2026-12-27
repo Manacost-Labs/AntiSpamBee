@@ -97,7 +97,7 @@ func reviewPitch(raw, text string) bool {
 		"калибровк", "откалибрую", "подниму рейтинг", "апну рейтинг", "апну легенду",
 		"обучение игре", "тренировки по", "фарм голды", "фарм золота",
 	) || containsOfferToken(text, "буст", "буста", "бустом", "бустинг", "бустер", "забущу")
-	explicitPaid := paidWordPattern.MatchString(text) || containsAny(text, "недорого", "прайс", "гарантия результата", "по предоплате")
+	explicitPaid := paidWordPattern.MatchString(foldConfusables(text)) || containsAny(text, "недорого", "прайс", "гарантия результата", "по предоплате")
 	if gamingService && (explicitPaid || price || (contact && discount)) {
 		return true
 	}

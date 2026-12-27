@@ -702,6 +702,10 @@ func (s *Store) RecordTerminal(
 		return fmt.Errorf("insert terminal moderation event %q: no detector signals", event.SourceKey)
 	}
 	for _, signal := range outcome.Signals {
+		createdAt := signal.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = time.Now().UTC()
+		}
 		_, err = tx.Exec(ctx, `
 		INSERT INTO detector_signals (
 			event_id,
@@ -734,7 +738,7 @@ func (s *Store) RecordTerminal(
 			signal.EvidenceCoverage,
 			signal.ReasonCodes,
 			signal.MatchedRules,
-			signal.CreatedAt,
+			createdAt,
 		)
 		if err != nil {
 			return fmt.Errorf(
