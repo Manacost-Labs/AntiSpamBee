@@ -176,7 +176,10 @@ func reportCopyText(value string) (string, []int) {
 	return b.String(), append(offsets, len(value))
 }
 
-type prefixSpan struct{ start, end, offerEnd int }
+type prefixSpan struct {
+	start, end, offerEnd int
+	replacementURL       bool
+}
 
 // Each offer is bounded by the neighbouring contacts. Match the text
 // beside a destination instead of assuming it ends a sentence. This also
@@ -233,10 +236,9 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			continue
 		}
 		start := best.index - size
-		pitch := strings.Join(source[start:best.index], " ")
-		if !invitationVerb.MatchString(pitch) && !hiringVoice.MatchString(pitch) {
-			continue
-		}
+		// Copy identity is textual. Keep the original sentence boundaries
+		// for the detectors instead of parsing a flattened greeting and
+		// advertisement as one hiring statement.
 		end, last := best.index+1, j
 		for end < best.stop && last+1 < contact.stop && strings.EqualFold(source[end], reply[last+1]) {
 			end++
@@ -247,15 +249,23 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			continue
 		}
 		address := offsets[positions[j]]
-		if evidenceDestination(text[address:], true) {
-			add(pitch)
+		// A request addressed to staff after a redacted offer is a
+		// separate comment. A bare replacement mention is ambiguous.
+		afterContact := text[offsets[positions[j]+len(reply[j])]:]
+		if end := sentenceEnd.FindStringIndex(afterContact); end != nil {
+			afterContact = afterContact[:end[0]]
+		}
+		if evidenceDestination(text[address:], true) ||
+			(strings.HasPrefix(reply[j], "@") && moderatorRequest(afterContact) && !sellerVoice.MatchString(afterContact)) {
+			add(strings.Join(source[start:best.index], " "))
 			continue
 		}
 		lo := offsets[positions[j-size]]
 		hi := offsets[positions[last]+len(reply[last])]
 		keep = append(keep, [2]int{lo, hi})
-		if strings.HasPrefix(reply[j], "@") && !hiringSubject.MatchString(text[:lo]) {
-			shared = append(shared, prefixSpan{unitsLen(text[:lo]), unitsLen(text[:address]), unitsLen(text[:hi])})
+		isURL := !strings.HasPrefix(reply[j], "@")
+		if isURL || !hiringSubject.MatchString(text[:lo]) {
+			shared = append(shared, prefixSpan{unitsLen(text[:lo]), unitsLen(text[:address]), unitsLen(text[:hi]), isURL})
 		}
 	}
 	return keep, shared
@@ -298,26 +308,28 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		alternatives = append(alternatives, strings.Join(words, `[\s\p{Z}]+`))
 	}
 	add(original)
-	// Reporters sometimes deliberately omit the contact. Match the
-	// entire comment between moderator requests against the source
-	// without its addresses. Partial matches cannot remove a new offer.
-	redacted := strings.Fields(original)
-	redacted = slices.DeleteFunc(redacted, singleDestination.MatchString)
-	plain := " " + strings.ToLower(strings.Join(redacted, " ")) + " "
-	if len(redacted) > 0 {
-		start := 0
-		matchBody := func(end int) {
-			part := copySource(reportPrefix.ReplaceAllString(text[start:end], ""))
-			if (invitationVerb.MatchString(part) || hiringVoice.MatchString(part)) &&
-				strings.Contains(plain, " "+strings.ToLower(part)+" ") {
-				add(part)
+	// Compare an excerpt with the address omitted, whether the
+	// complaint surrounds it or follows it. A new destination stays
+	// attached to its own passage during the comparison below.
+	// Consider a complete redacted post and the passage through each
+	// contact sentence. The reporter may leave out both a greeting
+	// and a signature. Avoid treating an arbitrary middle phrase as
+	// a copy, especially a price shared by different offers.
+	reply := strings.Fields(view)
+	var redacted, longest []string
+	matchExcerpt := func() {
+		for i := range reply {
+			n := 0
+			for n <= i && n < len(redacted) && strings.EqualFold(reply[i-n], redacted[len(redacted)-1-n]) {
+				n++
+			}
+			if n > len(longest) {
+				longest = redacted[len(redacted)-n:]
+			}
+			if len(longest) == len(redacted) {
+				return
 			}
 		}
-		for _, req := range detection.RemovalRequests(text) {
-			matchBody(req[0])
-			start = req[1]
-		}
-		matchBody(len(text))
 	}
 	keep, shared := alignReportContacts(original, text, view, offsets, add)
 	paired := make(map[string]bool)
@@ -326,6 +338,12 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		dest := copySource(part)
 		if dest == "" {
 			continue
+		}
+		words := strings.Fields(dest)
+		terms := slices.DeleteFunc(words, singleDestination.MatchString)
+		redacted = append(redacted, terms...)
+		if len(terms) < len(words) {
+			matchExcerpt()
 		}
 		if previous != "" && singleDestination.MatchString(dest) {
 			paired[previous] = true
@@ -336,6 +354,15 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		previous = dest
 	}
 	add(previous)
+	matchExcerpt()
+	var excerpt string
+	if len(longest) >= 2 {
+		part := strings.Join(longest, " ")
+		if len(longest) < len(redacted) {
+			excerpt = part
+		}
+		add(part)
+	}
 	// Require a complete token while choosing the alternative. If
 	// @store was extended to @store_bot, fall back to the invitation
 	// before the handle just as for a completely different contact.
@@ -360,6 +387,19 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		source := copies[strings.ToLower(reportSource(view[match[2]:match[3]]))]
 		if source == "" {
 			continue
+		}
+		// Dropping an introduction only makes sense at the start of
+		// a reported passage. Two different offers can end with the
+		// same price, hours or contact instruction.
+		if source == excerpt {
+			lead := before[strings.LastIndexAny(before, ".!?…:\r\n")+1:]
+			lead = strings.TrimSpace(addressed.ReplaceAllString(lead, ""))
+			if requests := detection.RemovalRequests(lead); len(requests) > 0 {
+				lead = lead[requests[len(requests)-1][1]:]
+			}
+			if !reportLabel.MatchString(lead) {
+				continue
+			}
 		}
 		urls := extractURLs(source)
 		wordCount := len(strings.Fields(source))
@@ -427,7 +467,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		if end > 0 {
 			// A mention alone could address either the seller or a moderator.
 			if len(extractURLs(after[:end])) == 0 {
-				shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:end])})
+				shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:end]), false})
 			}
 			continue
 		}
@@ -621,9 +661,11 @@ func maskReportEvidence(u telegramapi.TextMask, original string, added []message
 func separateReportOffer(u telegramapi.TextMask, prefixes []prefixSpan, original string, links []messageEntity) (string, []messageEntity, bool) {
 	other := slices.Clone(u)
 	for _, span := range prefixes {
-		other.Remove(span.start, span.offerEnd-span.start)
+		if !span.replacementURL {
+			other.Remove(span.start, span.offerEnd-span.start)
+		}
 	}
-	maskReportNarrative(other, original, links)
+	maskReportNarrative(other, original, links, prefixes)
 	text, kept := other.Remaining(links)
 	if text == "" {
 		return "", nil, false
@@ -677,7 +719,7 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 		}
 	}
 	sharedPrefix := slices.ContainsFunc(prefixes, func(span prefixSpan) bool {
-		return !slices.Contains(u[span.start:span.end], 0)
+		return !span.replacementURL && !slices.Contains(u[span.start:span.end], 0)
 	})
 	if sharedPrefix {
 		if independent, kept, ok := separateReportOffer(u, prefixes, original, links); ok {
@@ -687,7 +729,7 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 	if report && remaining != "" && !sharedPrefix {
 		// Remove evidence and moderator-directed comments with their links
 		// before any price, handle or destination can count toward a sale.
-		if maskReportNarrative(u, original, links) {
+		if maskReportNarrative(u, original, links, prefixes) {
 			remaining, links = u.Remaining(links)
 		}
 		if len(links) == 0 && (reportLabel.MatchString(remaining) ||
@@ -1703,7 +1745,7 @@ func linkedRecruiter(u telegramapi.TextMask, links []messageEntity, start, end i
 // Keep each independent solicitation and its supporting sentences. A
 // moderator request separates two passages: a new ad after that request
 // must not turn a description before it into the reporter's own pitch.
-func maskReportNarrative(u telegramapi.TextMask, original string, links []messageEntity) bool {
+func maskReportNarrative(u telegramapi.TextMask, original string, links []messageEntity, prefixes []prefixSpan) bool {
 	text := u.Visible()
 	topics := topicsOf(original, text)
 	if at, _ := detection.OfferAttribution(text); at < 0 && !reportNarrative(text) && !reportRequest.MatchString(text) && !topics.shared(text) {
@@ -1717,7 +1759,14 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 			// A generic request for a reply cannot establish authorship
 			// of a paraphrased sale. Evaluate the complete passage before
 			// deciding whether a contact belongs to an independent offer.
-			if (!hasContact || topics.shared(passage)) &&
+			// A replacement URL in the copied invitation was already
+			// distinguished from evidence. Keep it with the matching
+			// words only if this passage still contains the entire span.
+			replaced := slices.ContainsFunc(prefixes, func(span prefixSpan) bool {
+				return span.replacementURL && span.start >= passageStart && span.offerEnd <= offset &&
+					!slices.Contains(u[span.start:span.offerEnd], 0)
+			})
+			if !replaced && (!hasContact || topics.shared(passage)) &&
 				!topics.independentOffer(passage, overlapsLink(links, passageStart, offset)) {
 				u.Remove(passageStart, offset-passageStart)
 			}

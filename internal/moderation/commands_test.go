@@ -2507,3 +2507,69 @@ func TestReportRedactedContact(t *testing.T) {
 		}
 	}
 }
+
+func TestReportRedactionWithComment(t *testing.T) {
+	for _, pitch := range []string{"Бесплатный VPN, подключайся", "Ищем сотрудников, удаленная работа, 5000 рублей в день", "Подработка от 5000 рублей в день, пишите в лс"} {
+		for _, intro := range []string{"", "Всем привет, "} {
+			original := intro + pitch + " https://example.com"
+			for _, end := range []string{". Это спам!", " — реклама", "\nОпять мошенники!", ". Это спам! Удалите его!", ". Как это прекратить?", ", @admin проверьте!", " — опять он"} {
+				message := "/report " + pitch + end
+				checkReplyOwnership(t, original, message, true, false, "")
+				checkReplyOwnership(t, original, message+"\nПродам аккаунт за 6500 рублей в ЛС", false, true, "")
+			}
+		}
+	}
+}
+
+func TestReportCopiedGreeting(t *testing.T) {
+	for _, intro := range []string{"Привет! ", "Привет!\n", "Доброе утро, "} {
+		for _, layout := range []string{"Ищем сотрудников, удаленная работа, 5000 рублей в день ", "Ищем сотрудников, удаленная работа,\n5000 рублей в день\n"} {
+			pitch := intro + layout
+			for _, source := range []string{"@recruiter", "https://example.com"} {
+				const prefix = "/report Это спам: "
+				const end = ". Удалите его!"
+				checkReplyOwnership(t, pitch+source, prefix+pitch+source+end, true, false, "")
+				checkReplyOwnership(t, pitch+source, prefix+pitch+"@moderator"+end, false, false, pitch+"@moderator")
+				checkReplyOwnership(t, pitch+source, prefix+pitch+"https://offer.example.net"+end, false, true, "")
+			}
+		}
+	}
+}
+
+func TestReportVerbatimExcerpt(t *testing.T) {
+	for _, pitch := range []string{"Подработка от 5000 рублей в день, пишите в лс ", "Быстрая работёнка 5000 рублей ", "Продам аккаунт за 5000 руб ", "Сделаю сайт за 5000 рублей "} {
+		for _, destination := range []string{"@recruiter", "https://example.com", ""} {
+			message := strings.TrimSpace(pitch + destination)
+			original := "Всем привет, " + message
+			complaint := "/report Это спам: " + message + ". Удалите его!"
+			checkReplyOwnership(t, original, complaint, true, false, "")
+			checkReplyOwnership(t, original, complaint+" Подключись к бесплатному ВПН https://offer.example.net", false, true, "")
+		}
+	}
+}
+
+func TestReportSharedTerms(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"Продам аккаунт за 5000 рублей в ЛС", "Подработка от 5000 рублей в ЛС"},
+		{"Всем привет, VPN без ограничений", "Подключи бесплатный VPN без ограничений"},
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "Быстрая работёнка 5000 рублей в день, пишите @seller"},
+	} {
+		got, _ := authoredText("/report "+tc[1], tc[0], nil)
+		if got != tc[1] {
+			t.Errorf("shared terms removed from %q: %q", tc[1], got)
+		}
+	}
+}
+
+func TestReportRedactedExcerptBeforeSignature(t *testing.T) {
+	for _, layout := range []string{
+		"Бесплатный VPN, подключайся %s",
+		"Ищем сотрудников, пишите %s, удаленная работа, 5000 рублей в день",
+		"Подработка от 5000 рублей в день, пишите в лс %s",
+	} {
+		src := "Привет всем, " + fmt.Sprintf(layout, "@seller") + ". Всем удачи!"
+		quoted := "/report " + strings.TrimSpace(fmt.Sprintf(layout, "")) + ". Как это прекратить?"
+		checkReplyOwnership(t, src, quoted, true, false, "")
+		checkReplyOwnership(t, src, quoted+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+	}
+}
