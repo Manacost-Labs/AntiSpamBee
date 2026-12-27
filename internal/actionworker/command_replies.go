@@ -26,7 +26,7 @@ func (w *Worker) runCommandReplyOnce(ctx context.Context) (bool, error) {
 	} else {
 		err = w.sendReview(ctx, reply)
 		if errors.Is(err, errActionCancelled) {
-			return finish("FAILED", "review expired or moderator changed", w.now())
+			return finish("CANCELLED", "review expired or moderator changed", w.now())
 		}
 	}
 	if err == nil {

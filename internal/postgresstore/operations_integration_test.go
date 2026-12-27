@@ -2,6 +2,7 @@ package postgresstore
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -193,7 +194,7 @@ func TestReviewDecisionPersistsLabelAndQueuesOnlyOneManualDelete(t *testing.T) {
 	}
 }
 
-func TestCampaignRequiresRecentConfirmedAdvertisementFromAnotherAuthor(t *testing.T) {
+func TestCampaignMatchesConfirmedRepeatsForSameAndOtherAuthors(t *testing.T) {
 	store, pool := commandTestStore(t)
 	ctx := context.Background()
 	tenant := commandTestEvent(t, 901090).TenantID
@@ -205,7 +206,14 @@ func TestCampaignRequiresRecentConfirmedAdvertisementFromAnotherAuthor(t *testin
 	for _, test := range []struct {
 		user, message   int64
 		confirmed, want bool
-	}{{42, 1, false, false}, {43, 2, false, false}, {42, 3, true, false}, {42, 4, false, false}, {43, 5, false, true}} {
+	}{
+		{42, 1, false, false},
+		{43, 2, false, false},
+		{42, 3, true, false},
+		{42, 3, false, false}, // same message redelivery/edit does not self-match
+		{42, 4, false, true},  // same author reposting confirmed spam matches
+		{43, 5, false, true},  // another author reposting confirmed spam matches
+	} {
 		target := moderation.ActionTarget{ChatID: group, UserID: test.user, MessageID: test.message}
 		kinds, err := store.ObserveCampaign(ctx, tenant, target, indicators, test.confirmed)
 		if err != nil || (len(kinds) > 0) != test.want {
@@ -215,7 +223,13 @@ func TestCampaignRequiresRecentConfirmedAdvertisementFromAnotherAuthor(t *testin
 	if _, err := pool.Exec(ctx, `UPDATE moderation_campaign_observations SET observed_at=now()-interval '46 minutes' WHERE chat_id=$1`, group); err != nil {
 		t.Fatal(err)
 	}
-	if kinds, err := store.ObserveCampaign(ctx, tenant, moderation.ActionTarget{ChatID: group, UserID: 43, MessageID: 6}, indicators, false); err != nil || len(kinds) > 0 {
+	if kinds, err := store.ObserveCampaign(ctx, tenant, moderation.ActionTarget{ChatID: group, UserID: 43, MessageID: 6}, indicators, false); err != nil || len(kinds) == 0 {
+		t.Fatalf("campaign after 46 minutes should still match: %v/%v", kinds, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE moderation_campaign_observations SET observed_at=now()-interval '25 hours' WHERE chat_id=$1`, group); err != nil {
+		t.Fatal(err)
+	}
+	if kinds, err := store.ObserveCampaign(ctx, tenant, moderation.ActionTarget{ChatID: group, UserID: 43, MessageID: 7}, indicators, false); err != nil || len(kinds) > 0 {
 		t.Fatalf("expired campaign matched: %v/%v", kinds, err)
 	}
 }
@@ -251,6 +265,244 @@ func TestSenderChatAlertChecksRecipientAndCannotQueueManualDelete(t *testing.T) 
 	if ok, err := store.ResolveReview(ctx, event.TenantID, event.EventID, moderator, true); err != nil || ok {
 		t.Fatalf("unexpected deletion ok=%t err=%v", ok, err)
 	}
+	if _, err := pool.Exec(ctx, `DELETE FROM moderation_command_reply_outbox WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type integrationBotStub struct{ ocr string }
+
+func (*integrationBotStub) FetchProfile(context.Context, int64) (detection.Profile, error) {
+	return detection.Profile{}, nil
+}
+func (*integrationBotStub) GetChatMemberStatus(context.Context, int64, int64) (string, error) {
+	return "member", nil
+}
+func (b *integrationBotStub) ExtractText(context.Context, string) (string, error) {
+	return b.ocr, nil
+}
+func (b *integrationBotStub) ExtractMedia(context.Context, string, string) (string, error) {
+	return b.ocr, nil
+}
+
+func TestRepeatedConfirmedMediaCoordinatedSpamAndEditInvalidation(t *testing.T) {
+	store, pool := commandTestStore(t)
+	ctx := context.Background()
+	tenant := commandTestEvent(t, 902000).TenantID
+	const group, moderator = int64(-100609977), int64(70017)
+	if _, err := pool.Exec(ctx, `DELETE FROM moderation_campaign_observations WHERE chat_id=$1`, group); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM message_activity WHERE chat_id=$1`, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := setCommunityModerator(ctx, pool, tenant, group, moderator); err != nil {
+		t.Fatal(err)
+	}
+	bot := &integrationBotStub{}
+	p, err := moderation.NewProcessor(
+		store, bot, detection.NewProfileDetector(),
+		moderation.WithImageTextExtractor(bot),
+		moderation.WithPolicyStore(store),
+		moderation.WithBehaviorStore(store),
+		moderation.WithModerationOperations(group, []byte("fixture-key"), store),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateSeq := int64(902001)
+	send := func(uid, msg int64, body, ocr, kind string) (string, string, string, bool) {
+		updateSeq++
+		ev := commandTestEvent(t, updateSeq)
+		if _, err := pool.Exec(ctx, `DELETE FROM moderation_events WHERE event_id=$1`, ev.EventID); err != nil {
+			t.Fatal(err)
+		}
+		bot.ocr = ocr
+		ev.Payload = []byte(fmt.Sprintf(`{"%s":{"message_id":%d,"from":{"id":%d},"chat":{"id":%d,"type":"supergroup"},%s}}`, kind, msg, uid, group, body))
+		if err := p.Process(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		var action, reason string
+		var card bool
+		if err := pool.QueryRow(ctx, `SELECT authorized_action, authorization_reason,
+			EXISTS(SELECT 1 FROM moderation_command_reply_outbox WHERE event_id=$1 AND status<>'CANCELLED')
+			FROM moderation_decisions WHERE event_id=$1`, ev.EventID).Scan(&action, &reason, &card); err != nil {
+			t.Fatal(err)
+		}
+		return ev.EventID, action, reason, card
+	}
+
+	// 1. All attachment types confirmed by moderator match repeats for same and other authors.
+	const ad = "VPN ССЫЛКА В ПРОФИЛЕ"
+	for i, mediaType := range []string{"sticker", "video", "voice", "audio", "document"} {
+		body := fmt.Sprintf(`"%s":{"file_id":"f%d","file_unique_id":"uniq-%s","mime_type":"application/pdf"}`, mediaType, i, mediaType)
+		baseMsg := int64(100 + i*10)
+		evID, action, _, card := send(81, baseMsg, body, ad, "message")
+		if action != "REVIEW" || !card {
+			t.Fatalf("%s initial: action=%s card=%v", mediaType, action, card)
+		}
+		if ok, err := store.ResolveReview(ctx, tenant, evID, moderator, true); err != nil || !ok {
+			t.Fatalf("%s resolve: ok=%v err=%v", mediaType, ok, err)
+		}
+		for _, repeat := range []struct {
+			label string
+			uid   int64
+			msg   int64
+		}{{"same", 81, baseMsg + 1}, {"other", 82, baseMsg + 2}} {
+			_, rAction, rReason, rCard := send(repeat.uid, repeat.msg, body, "", "message")
+			if rAction != "REVIEW" || rReason != moderation.ReasonRepeatedCampaign || !rCard {
+				t.Fatalf("%s %s repeat: action=%s reason=%s card=%v", mediaType, repeat.label, rAction, rReason, rCard)
+			}
+		}
+	}
+
+	// 2. Delayed moderator confirmation (after 46 minutes) still activates repeat detection.
+	const lateSticker = `"sticker":{"file_id":"late","file_unique_id":"uniq-late"}`
+	lateEv, _, _, _ := send(91, 301, lateSticker, ad, "message")
+	if _, err := pool.Exec(ctx, `UPDATE moderation_campaign_observations SET observed_at=now()-interval '46 minutes' WHERE chat_id=$1 AND message_id=301`, group); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.ResolveReview(ctx, tenant, lateEv, moderator, true); err != nil || !ok {
+		t.Fatalf("late resolve: ok=%v err=%v", ok, err)
+	}
+	_, lateAction, lateReason, lateCard := send(92, 302, lateSticker, "", "message")
+	if lateAction != "REVIEW" || lateReason != moderation.ReasonRepeatedCampaign || !lateCard {
+		t.Fatalf("late repeat: action=%s reason=%s card=%v", lateAction, lateReason, lateCard)
+	}
+
+	// 3. Coordinated cross-author spam blast triggers review on 3rd distinct sender; greetings stay ALLOW.
+	const blast = `"text":"Заходите в наш закрытый клуб, сегодня открыт набор участников"`
+	for i := int64(0); i < 5; i++ {
+		_, act, _, card := send(200+i, 400+i, blast, "", "message")
+		wantReview := i >= 2
+		if (act == "REVIEW") != wantReview || card != wantReview {
+			t.Fatalf("blast #%d: action=%s card=%v wantReview=%v", i+1, act, card, wantReview)
+		}
+	}
+	for i := int64(0); i < 5; i++ {
+		_, act, _, card := send(220+i, 420+i, `"text":"Всем привет"`, "", "message")
+		if act != "ALLOW" || card {
+			t.Fatalf("greeting #%d: action=%s card=%v", i+1, act, card)
+		}
+	}
+
+	// 4. Stale review card is superseded when message is edited to benign text.
+	origEv, origAct, _, origCard := send(61, 500, `"text":"VPN ССЫЛКА В ПРОФИЛЕ"`, "", "message")
+	if origAct != "REVIEW" || !origCard {
+		t.Fatalf("orig review: action=%s card=%v", origAct, origCard)
+	}
+	_, editAct, _, editCard := send(61, 500, `"text":"Давайте сыграем"`, "", "edited_message")
+	if editAct != "ALLOW" || editCard {
+		t.Fatalf("benign edit: action=%s card=%v", editAct, editCard)
+	}
+	if _, found, err := store.PendingReviewForModerator(ctx, tenant, origEv, moderator); err != nil || found {
+		t.Fatalf("stale review still pending after edit: found=%v err=%v", found, err)
+	}
+	if accepted, err := store.ResolveReview(ctx, tenant, origEv, moderator, true); err != nil || accepted {
+		t.Fatalf("stale review accepted after edit: accepted=%v err=%v", accepted, err)
+	}
+	var outboxStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM moderation_command_reply_outbox WHERE event_id=$1`, origEv).Scan(&outboxStatus); err != nil || outboxStatus != "CANCELLED" {
+		t.Fatalf("superseded outbox status=%s err=%v", outboxStatus, err)
+	}
+}
+
+func TestFailedReviewRecoveryAndModeratorReassignment(t *testing.T) {
+	store, pool := commandTestStore(t)
+	ctx := context.Background()
+	const group, modA, modB = int64(-100609976), int64(70021), int64(70022)
+	event := commandTestEvent(t, 903001)
+	if _, err := pool.Exec(ctx, `DELETE FROM moderation_events WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := setCommunityModerator(ctx, pool, event.TenantID, group, modA); err != nil {
+		t.Fatal(err)
+	}
+	target := moderation.ActionTarget{Kind: moderation.TargetMessage, ChatID: group, UserID: 55, MessageID: 601}
+	score, confidence := 0.0, 0.92
+	outcome := moderation.Outcome{
+		State: moderation.ProcessedReview, Target: target, QueueReview: true,
+		Decision: moderation.Decision{RecommendedAction: moderation.ActionReview, AuthorizedAction: moderation.ActionReview, AuthorizationReason: moderation.ReasonLocalOffer},
+		Evidence: &moderation.Evidence{Target: target, Policy: moderation.CommunityPolicy{ModeratorChatID: modA}, Message: detection.MessageContent{Text: "Продам ключи Steam за 500 рублей, пишите в ЛС"}},
+		Signals:  []detection.Signal{{SchemaVersion: "1", Detector: "message.commercial_promotion", DetectorVersion: "v1", Category: "spam.advertising", Status: detection.StatusAvailable, Score: &score, Confidence: &confidence, Severity: detection.SeverityInfo, CreatedAt: time.Now()}},
+	}
+	if err := store.RecordTerminal(ctx, event, outcome); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate failed delivery of the initial card to modA.
+	if _, err := pool.Exec(ctx, `UPDATE moderation_command_reply_outbox SET status='FAILED', last_error='403 forbidden', payload='{}'::jsonb WHERE event_id=$1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+	status, err := store.OperationsStatus(ctx, group)
+	if err != nil || status.FailedReviews != 1 {
+		t.Fatalf("expected 1 failed review in operations status, got %+v err=%v", status, err)
+	}
+
+	// Automatic recovery re-queues the card (ordinal=1) and clears FailedReviews.
+	recovered, err := store.RecoverFailedReviewsForChat(ctx, group, modA, 3)
+	if err != nil || recovered != 1 {
+		t.Fatalf("recovered=%d err=%v", recovered, err)
+	}
+	status, err = store.OperationsStatus(ctx, group)
+	if err != nil || status.FailedReviews != 0 {
+		t.Fatalf("expected 0 failed reviews after recovery, got %+v err=%v", status, err)
+	}
+
+	// Mark ordinal=1 as SENT to modA, then verify /start recovery does not duplicate it.
+	if _, err := pool.Exec(ctx, `UPDATE moderation_command_reply_outbox SET status='SENT', payload='{}'::jsonb WHERE event_id=$1 AND ordinal=1`, event.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if dup, err := store.RecoverFailedReviewsForModerator(ctx, event.TenantID, modA); err != nil || dup != 0 {
+		t.Fatalf("already-sent card duplicated: dup=%d err=%v", dup, err)
+	}
+
+	// Reassign group moderator to modB: pending unresolved review must be forwarded to modB.
+	if err := store.SetCommunityModerator(ctx, event.TenantID, group, modB); err != nil {
+		t.Fatal(err)
+	}
+	var modBRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM moderation_command_reply_outbox
+		WHERE event_id=$1 AND recipient_chat_id=$2 AND status='PENDING' AND payload->>'review_event_id'=$1::text`, event.EventID, modB).Scan(&modBRows); err != nil || modBRows != 1 {
+		t.Fatalf("expected 1 forwarded review card for modB, got %d err=%v", modBRows, err)
+	}
+	if _, found, err := store.PendingReviewForModerator(ctx, event.TenantID, event.EventID, modB); err != nil || !found {
+		t.Fatalf("modB should see forwarded review: found=%v err=%v", found, err)
+	}
+	if _, found, err := store.PendingReviewForModerator(ctx, event.TenantID, event.EventID, modA); err != nil || found {
+		t.Fatalf("modA should no longer see review: found=%v err=%v", found, err)
+	}
+
+	// If modB's forwarded card fails, OperationsStatus must still report it even though modA had SENT,
+	// and modB must get their own MaxAutomaticReviewDeliveries budget before alerts stop.
+	for attempt := 0; attempt < MaxAutomaticReviewDeliveries; attempt++ {
+		if _, err := pool.Exec(ctx, `UPDATE moderation_command_reply_outbox
+			SET status='FAILED', last_error='502 bad gateway', payload='{}'::jsonb
+			WHERE event_id=$1 AND recipient_chat_id=$2 AND status='PENDING'`, event.EventID, modB); err != nil {
+			t.Fatal(err)
+		}
+		status, err = store.OperationsStatus(ctx, group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFailed := 1
+		if attempt == MaxAutomaticReviewDeliveries-1 {
+			wantFailed = 0
+		}
+		if status.FailedReviews != wantFailed {
+			t.Fatalf("modB attempt %d: FailedReviews=%d want=%d", attempt+1, status.FailedReviews, wantFailed)
+		}
+		requeued, err := store.RecoverFailedReviewsForChat(ctx, group, modB, MaxAutomaticReviewDeliveries)
+		if err != nil || requeued != wantFailed {
+			t.Fatalf("modB attempt %d: requeued=%d want=%d err=%v", attempt+1, requeued, wantFailed, err)
+		}
+	}
+	// Explicit moderator-initiated recovery (/start or /status) still recovers after automatic budget is exhausted.
+	if requeued, err := store.RecoverPendingReviewsForChat(ctx, event.TenantID, group, modB); err != nil || requeued != 1 {
+		t.Fatalf("manual recovery for modB: requeued=%d err=%v", requeued, err)
+	}
+
+	// Clean up outbox rows left for this test event.
 	if _, err := pool.Exec(ctx, `DELETE FROM moderation_command_reply_outbox WHERE event_id=$1`, event.EventID); err != nil {
 		t.Fatal(err)
 	}

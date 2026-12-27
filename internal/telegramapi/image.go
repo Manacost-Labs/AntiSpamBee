@@ -30,31 +30,33 @@ type ImageAttachment struct {
 	} `json:"document"`
 }
 
-// StableImageID identifies the published image independently of the bot's download ID.
+// StableImageID identifies the published media independently of the bot's download ID.
 func (attachment *ImageAttachment) StableImageID() string {
 	if attachment == nil {
 		return ""
 	}
-	for _, media := range []*ExtraMedia{attachment.Sticker, attachment.Video, attachment.VideoNote, attachment.Animation} {
+	for _, media := range []*ExtraMedia{
+		attachment.Sticker, attachment.Video, attachment.VideoNote,
+		attachment.Animation, attachment.Voice, attachment.Audio,
+	} {
 		if media != nil && media.UniqueID != "" {
 			return "media:" + media.UniqueID
 		}
 	}
+	if best := attachment.BestImageFileID(0); best != "" {
+		for _, photo := range attachment.Photo {
+			if photo.FileID == best {
+				return photo.UniqueID
+			}
+		}
+		if attachment.Document != nil {
+			return attachment.Document.UniqueID
+		}
+	}
 	if doc := attachment.Document; doc != nil && doc.UniqueID != "" {
-		if kind, _ := attachment.LocalMedia(); kind == "video" {
-			return "media:" + doc.UniqueID
-		}
+		return "media:" + doc.UniqueID
 	}
-	best := attachment.BestImageFileID(0)
-	if best == "" {
-		return ""
-	}
-	for _, photo := range attachment.Photo {
-		if photo.FileID == best {
-			return photo.UniqueID
-		}
-	}
-	return attachment.Document.UniqueID
+	return ""
 }
 
 // BestImageFileID chooses the largest eligible Telegram thumbnail. Downloads

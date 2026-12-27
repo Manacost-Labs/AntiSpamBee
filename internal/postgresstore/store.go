@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"antispambee/internal/detection"
@@ -21,8 +22,9 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
-type statementExecutor interface {
+type queryExecutor interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
 // ClaimAction leases the oldest due action. Expired leases are recoverable.
@@ -283,18 +285,25 @@ func (s *Store) ObserveMessage(
 	var stats detection.BehaviorStats
 	if err := s.pool.QueryRow(ctx, `
 		SELECT
-			count(*) FILTER (
-				WHERE user_id = $3
-					AND content_fingerprint = $4
-					AND observed_at >= now() - interval '10 minutes'
-			),
-			count(*) FILTER (
-				WHERE user_id = $3 AND observed_at >= now() - interval '10 seconds'
-			)
-		FROM message_activity
-		WHERE tenant_id = $1 AND chat_id = $2
+			(SELECT count(*)
+			 FROM message_activity
+			 WHERE tenant_id = $1 AND chat_id = $2
+				AND content_fingerprint = $4
+				AND user_id = $3
+				AND observed_at >= now() - interval '10 minutes'),
+			(SELECT count(DISTINCT user_id)
+			 FROM message_activity
+			 WHERE tenant_id = $1 AND chat_id = $2
+				AND content_fingerprint = $4
+				AND observed_at >= now() - interval '10 minutes'),
+			(SELECT count(*)
+			 FROM message_activity
+			 WHERE tenant_id = $1 AND chat_id = $2
+				AND user_id = $3
+				AND observed_at >= now() - interval '10 seconds')
 	`, event.TenantID, target.ChatID, target.UserID, fingerprint).Scan(
 		&stats.DuplicateCount,
+		&stats.CrossAuthorDuplicates,
 		&stats.MessagesInWindow,
 	); err != nil {
 		return detection.BehaviorStats{}, fmt.Errorf("query message activity: %w", err)
@@ -418,7 +427,7 @@ func (s *Store) SetCommunityModerator(
 }
 
 func setCommunityModerator(
-	ctx context.Context, db statementExecutor,
+	ctx context.Context, db queryExecutor,
 	tenantID string,
 	chatID, moderatorChatID int64,
 ) error {
@@ -440,6 +449,9 @@ func setCommunityModerator(
 	if command.RowsAffected() != 1 {
 		return fmt.Errorf("set community moderator: no row changed")
 	}
+	if _, err := requeuePendingReviewsForChat(ctx, db, tenantID, chatID, moderatorChatID, 0); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -450,7 +462,7 @@ func (s *Store) SetCommunityModeratorSenderChat(
 }
 
 func setCommunityModeratorSenderChat(
-	ctx context.Context, db statementExecutor, tenantID string, chatID, moderatorChatID, senderChatID int64,
+	ctx context.Context, db queryExecutor, tenantID string, chatID, moderatorChatID, senderChatID int64,
 ) error {
 	if tenantID == "" || chatID == 0 || moderatorChatID <= 0 || senderChatID == 0 {
 		return fmt.Errorf("valid tenant, chat, moderator, and sender chat are required")
@@ -466,6 +478,9 @@ func setCommunityModeratorSenderChat(
 	`, tenantID, chatID, moderatorChatID, senderChatID)
 	if err != nil {
 		return fmt.Errorf("set community moderator sender chat: %w", err)
+	}
+	if _, err := requeuePendingReviewsForChat(ctx, db, tenantID, chatID, moderatorChatID, 0); err != nil {
+		return err
 	}
 	return nil
 }
@@ -505,7 +520,7 @@ func (s *Store) SetCommunityProtection(
 }
 
 func setCommunityProtection(
-	ctx context.Context, db statementExecutor,
+	ctx context.Context, db queryExecutor,
 	tenantID string,
 	chatID int64,
 	level string,
@@ -545,7 +560,7 @@ func (s *Store) SetAllowlisted(
 }
 
 func setAllowlisted(
-	ctx context.Context, db statementExecutor,
+	ctx context.Context, db queryExecutor,
 	tenantID string,
 	chatID int64,
 	userID int64,
@@ -773,6 +788,15 @@ func (s *Store) RecordTerminal(
 	if decisionInserted {
 		if _, err := tx.Exec(ctx, `UPDATE moderation_decisions SET decision_version=$2 WHERE decision_id=$1`, decisionID, moderation.DecisionPolicyVersion); err != nil {
 			return err
+		}
+		target := outcome.Target
+		if target.ChatID == 0 && outcome.Evidence != nil {
+			target = outcome.Evidence.Target
+		}
+		if strings.HasPrefix(input.UpdateKind, "edited_") && target.Kind == moderation.TargetMessage && target.ChatID != 0 && target.MessageID > 0 {
+			if err := supersedePendingReviews(ctx, tx, event, target); err != nil {
+				return err
+			}
 		}
 		if outcome.Evidence != nil {
 			snapshot, err := json.Marshal(outcome.Evidence)

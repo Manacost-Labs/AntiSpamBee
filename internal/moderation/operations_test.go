@@ -144,3 +144,48 @@ func TestReviewCallbackRejectsOthersAndIsIdempotent(t *testing.T) {
 		t.Fatalf("callback acknowledgments = %q", client.answers)
 	}
 }
+
+type recoveryStoreStub struct {
+	commandStoreStub
+	policies       []CommunityPolicy
+	recoveredChats []int64
+}
+
+func (s *recoveryStoreStub) ListCommunityPoliciesForModerator(context.Context, string, int64) ([]CommunityPolicy, error) {
+	return s.policies, nil
+}
+
+func (s *recoveryStoreStub) RecoverPendingReviewsForChat(_ context.Context, _ string, chatID, _ int64) (int, error) {
+	s.recoveredChats = append(s.recoveredChats, chatID)
+	return 1, nil
+}
+
+func TestPrivateStartAndStatusRecoverFailedReviewsOnlyForAdmins(t *testing.T) {
+	for _, status := range []string{"administrator", "member"} {
+		t.Run(status, func(t *testing.T) {
+			store := &recoveryStoreStub{policies: []CommunityPolicy{{ChatID: -1001, ModeratorChatID: 77}}}
+			client := &callbackClientStub{commandTelegramStub: commandTelegramStub{status: status}}
+			p, err := NewProcessor(&recordingStore{}, &profileFetcherStub{}, detection.NewProfileDetector())
+			if err != nil {
+				t.Fatal(err)
+			}
+			router, err := NewCommandRouter(store, client, p, 0, "valid_bot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cmd := range []string{"/start", "/status"} {
+				payload := fmt.Sprintf(`{"message":{"message_id":10,"from":{"id":77},"chat":{"id":77,"type":"private"},"text":%q}}`, cmd)
+				if err := router.Process(context.Background(), telegramEvent(payload)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := 2
+			if status != "administrator" {
+				want = 0
+			}
+			if len(store.recoveredChats) != want {
+				t.Fatalf("status=%s recovered chats = %v", status, store.recoveredChats)
+			}
+		})
+	}
+}

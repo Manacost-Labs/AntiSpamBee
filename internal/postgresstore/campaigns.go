@@ -31,9 +31,9 @@ func (s *Store) ObserveCampaign(ctx context.Context, tenant string, target moder
 		}
 		var linked bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM moderation_campaign_observations
-			WHERE tenant_id=$1 AND chat_id=$2 AND kind=$3 AND fingerprint=$4 AND user_id<>$5
-			AND confirmed_advertising AND observed_at>=now()-interval '45 minutes')`,
-			tenant, target.ChatID, indicator.Kind, indicator.Fingerprint, target.UserID).Scan(&linked); err != nil {
+			WHERE tenant_id=$1 AND chat_id=$2 AND kind=$3 AND fingerprint=$4 AND message_id<>$5
+			AND confirmed_advertising AND observed_at>=now()-interval '24 hours')`,
+			tenant, target.ChatID, indicator.Kind, indicator.Fingerprint, target.MessageID).Scan(&linked); err != nil {
 			return nil, fmt.Errorf("match known campaign: %w", err)
 		}
 		if linked {

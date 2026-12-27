@@ -73,8 +73,8 @@ func persistCommandCommit(ctx context.Context, tx pgx.Tx, event events.TelegramU
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO moderation_command_reply_outbox(event_id,tenant_id,ordinal,payload)
-			VALUES($1,$2,$3,$4)`, event.EventID, event.TenantID, ordinal, payload); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO moderation_command_reply_outbox(event_id,tenant_id,ordinal,recipient_chat_id,payload)
+			VALUES($1,$2,$3,$4,$5)`, event.EventID, event.TenantID, ordinal, reply.ChatID, payload); err != nil {
 			return fmt.Errorf("enqueue command reply: %w", err)
 		}
 	}
@@ -108,7 +108,7 @@ func (s *Store) ClaimCommandReply(ctx context.Context, owner string, lease time.
 }
 
 func (s *Store) FinishCommandReply(ctx context.Context, reply moderation.ClaimedCommandReply, status string, next time.Time, message string) error {
-	if status != "SENT" && status != "FAILED" && status != "RETRYABLE" {
+	if status != "SENT" && status != "FAILED" && status != "RETRYABLE" && status != "CANCELLED" {
 		return fmt.Errorf("invalid command reply status")
 	}
 	result, err := s.pool.Exec(ctx, `UPDATE moderation_command_reply_outbox SET status=$4,next_attempt_at=$5,last_error=NULLIF($6,''),

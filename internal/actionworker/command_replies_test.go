@@ -89,7 +89,7 @@ func TestReviewDeliveryChecksCurrentAdministratorAndAttachesButtons(t *testing.T
 				t.Fatal(err)
 			}
 			if status == "member" {
-				if len(tg.buttons) != 0 || repo.commandReplyStatus != "FAILED" {
+				if len(tg.buttons) != 0 || repo.commandReplyStatus != "CANCELLED" {
 					t.Fatal("review was delivered after losing admin status")
 				}
 				return

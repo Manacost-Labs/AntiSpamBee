@@ -31,7 +31,22 @@ func TestAdditionalAdReview(t *testing.T) {
 		{name: "casino", body: sticker, ocr: "КАЗИНО 100 ФРИСПИНОВ ЖМИ", review: true},
 		{name: "game", body: sticker, ocr: "КУПИ РУННЫЕ КАМНИ СО СКИДКОЙ 30% ПИШИ В ЛС", review: true},
 		{name: "runes", body: `"text":"Продам руны Hearthstone за 500 рублей, пишите в ЛС"`, review: true},
+		{name: "battle pass", body: `"text":"Продам боевой пропуск Hearthstone за 500 рублей, пишите в ЛС"`, review: true},
+		{name: "steam keys", body: `"text":"Продам ключи Steam за 500 рублей, пишите в ЛС"`, review: true},
+		{name: "buy runes", body: `"text":"Куплю руны Hearthstone за 500 рублей, пишите в ЛС"`, review: true},
+		{name: "coaching", body: `"text":"Разбор партий Hearthstone за 500 рублей, пишите в ЛС"`, review: true},
+		{name: "spotify", body: `"text":"Продажа подписок Spotify Premium"`, review: true},
+		{name: "wow boost", body: `"text":"Платная прокачка WoW и прохождение арены"`, review: true},
+		{name: "subscription pitch", body: `"text":"Подписка на месяц со скидкой. Остались места, пишите мне"`, review: true},
 		{name: "delivery", body: `"text":"Доставка цветов за 999 рублей, пишите в ЛС"`, review: true},
+		{name: "buyer repair story", body: `"text":"Я оплатил ремонт за 3000 рублей, пишите в ЛС, расскажу как всё прошло"`},
+		{name: "buyer boost story", body: `"text":"Купил платную прокачку, зря потратил деньги"`},
+		{name: "patch buff chat", body: `"text":"Этот патч сильно бустанул мага за 500 игр"`},
+		{name: "free battle pass grind", body: `"text":"Бесплатная прокачка боевого пропуска"`},
+		{name: "free coaching chat", body: `"text":"Бесплатный разбор партий для новичков"`},
+		{name: "free delivery", body: `"text":"Бесплатная доставка, пишите в ЛС"`},
+		{name: "casual buy pass", body: `"text":"Куплю боевой пропуск за 1500 рублей"`},
+		{name: "sale mention", body: `"text":"На распродаже руны дешевле"`},
 		{name: "display", body: hello, display: "ОБХОД ГЛУШИЛОК VPN ЖМИ", review: true},
 		{name: "partial channel", body: hello, channel: "Быстрая работёнка 5000 рублей в ЛС", review: true},
 		{name: "channel slogan", body: hello, channel: "VPN ССЫЛКА В ПРОФИЛЕ", review: true},
@@ -90,14 +105,18 @@ func TestAdditionalAdReview(t *testing.T) {
 }
 
 func TestRepeatedMediaIdentity(t *testing.T) {
-	for _, kind := range []string{"sticker", "video", "video_note", "animation"} {
+	for _, kind := range []string{"sticker", "video", "video_note", "animation", "voice", "audio", "document"} {
 		c := &observedCampaigns{}
 		p, err := NewProcessor(&recordingStore{}, &profileFetcherStub{}, detection.NewProfileDetector(), WithModerationOperations(-1001, []byte("test"), c))
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"a", "b"} {
-			event := telegramEvent(`{"message":{"message_id":19,"chat":{"type":"supergroup","id":-1001},"from":{"id":8},"` + kind + `":{"file_id":"` + id + `","file_unique_id":"stable"}}}`)
+			extra := ""
+			if kind == "document" {
+				extra = `,"mime_type":"application/pdf"`
+			}
+			event := telegramEvent(`{"message":{"message_id":19,"chat":{"type":"supergroup","id":-1001},"from":{"id":8},"` + kind + `":{"file_id":"` + id + `","file_unique_id":"stable"` + extra + `}}}`)
 			if err = p.Process(context.Background(), event); err != nil {
 				t.Fatal(err)
 			}
