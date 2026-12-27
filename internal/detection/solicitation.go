@@ -227,7 +227,13 @@ var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 // destination on separate lines. Only join an adjacent, directed
 // invitation. A support question, a testimonial or an unrelated object
 // ("подключись к турниру") cannot provide the missing product.
-var vpnHeading = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|free)\s+)*(?:vpn|впн)(?:\s+(?:бесплатно|без ограничений|без блокировок|[«“"][^»”"]+[»”"]))?[\s\p{So}:,;—–-]*$`)
+var vpnHeading = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|над[её]жный|free)\s+)*(?:vpn|впн)(?:\s+(?:бесплатно|без ограничений|без блокировок|[«“"][^»”"]+[»”"]))?[\s\p{So}:,;—–-]*$`)
+
+// IsVPNHeading defines the product boundary for both explicit invitations
+// and reported speech. Neither a brand nor a line break changes ownership.
+func IsVPNHeading(s string) bool {
+	return vpnHeading.MatchString(s)
+}
 
 var activationTarget = regexp.MustCompile(`(?i)^(?:(?:здесь|сейчас|по ссылке|по ссылке ниже|через бота|к нему|в боте|по адресу)\s+)*(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
 
@@ -273,7 +279,7 @@ func hasVPNInvitationSentence(raw string) bool {
 		pending = ""
 		// A speaker introducing a series of questions is still the
 		// source of the following title and activation.
-		heading = !question && !reported && vpnHeading.MatchString(clause)
+		heading = !question && !reported && IsVPNHeading(clause)
 		at, _ := OfferAttribution(clause)
 		reported = at >= 0 || (reported && question)
 	}
@@ -309,14 +315,8 @@ func ContinuesVPNPitch(value string) bool {
 		return true
 	}
 	// The product may be omitted in a bare "подключись <address>".
-	verb, rest, ok := strings.Cut(strings.TrimSpace(value), " ")
-	if !ok || !vpnInvitation(normalize(verb)) {
-		return false
-	}
-	return vpnDestination.MatchString(strings.TrimSpace(rest))
+	return directedActivation(value)
 }
-
-var vpnDestination = regexp.MustCompile(`(?i)^(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31})$`)
 
 func explicitVPNPitch(text string) bool {
 	return vpnInvitation(text) || containsAny(text, "забудь про блокировки", "зачем платить", "хватит платить", "сливать деньги", "летает telegram", "только у нас", "летают все соц", "работают все соц")

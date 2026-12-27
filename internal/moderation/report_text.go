@@ -894,7 +894,6 @@ var (
 	reportedTerms       = regexp.MustCompile(`(?i)^[\s.]*(?:оплата|выплаты?|зарплата|ставка|вознаграждение)(?:\s|:|$)`)
 	reportedPrice       = regexp.MustCompile(`(?i)^` + salesPrice + `(?: (?:за смену|в день|за час))?(?:[, ]+` + inbox + `)?$`)
 	reportedDestination = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?(?: мне| нам)?|(?:на)?писать|контакты?|связь|подробности|ссылка)?[\s:—-]*(?:` + inbox + `\s*)?(?:` + salesHandle + `|(?:https?://|t\.me/)\S+)?$`)
-	reportedVPNHeader   = regexp.MustCompile(`(?i)^(?:бесплатный |быстрый |надежный |надёжный )?(?:vpn|впн)$`)
 	reportedActivation  = regexp.MustCompile(`(?i)^(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|попробуй(?:те)?)(?: к)?(?: нему| этому)?(?: бесплатный| бесплатному)?(?: vpn| впн)?(?: по ссылке)?(?: (?:https?://|t\.me/)\S+| ` + salesHandle + `)?$`)
 	connectivityLead    = regexp.MustCompile(`(?i)(?:не (?:работа|открыва|подключа|груз|загружа|звон|ловит)|перестал\pL* работать|заблокирован|тормоз|пропада\pL* (?:связь|сигнал|интернет))`)
 	// A blocked connection is not a request to block a user.
@@ -940,7 +939,7 @@ func (p *reportedPassage) prefix(sentence string) int {
 		!sellerVoice.MatchString(sentence) && !saleLabel.MatchString(sentence) &&
 		!speakerChange.MatchString(sentence) && !reportNarrative(networkBlocked.ReplaceAllString(sentence, " ")) {
 		question := questionLead(sentence)
-		if (p.lead.vpn && (activationLead(sentence) || reportedVPNHeader.MatchString(reportSource(sentence)))) ||
+		if (p.lead.vpn && (activationLead(sentence) || detection.IsVPNHeading(reportSource(sentence)))) ||
 			(question && !reportVPN.MatchString(sentence) &&
 				(p.lead.job && !reportAccount.MatchString(sentence) || p.lead.account && !reportJob.MatchString(sentence))) {
 			return len(sentence)
