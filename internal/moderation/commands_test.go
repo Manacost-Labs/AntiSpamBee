@@ -1462,7 +1462,7 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		{delivery, "Он пишет: Ищете работу? Я продаю аккаунты за 6500 рублей в ЛС", true},
 		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", true},
 		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС https://example.com", true},
-		{remote, "Удалите его! " + remote + "\n@recruiter", true},
+		{remote, "Удалите его! А мы " + remote + "\n@recruiter", true},
 		{remote, "Удалите его! " + remote + " https://example.com/deal", true},
 		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС менеджеру @recruiter", true},
 		{remote, "Он пишет: Ищете работу? " + remote + " @recruiter. Удалите его!", false},
@@ -3233,5 +3233,31 @@ func TestReportAdoptedHiringTerms(t *testing.T) {
 	}
 	for _, source := range []string{"Ищем игроков на турнир. Зарплата 5000 рублей в день", "Ищем игроков на турнир. Платим 5000 рублей в день", "Нужны участники съёмок. Платим 5000 рублей за день"} {
 		checkReplyOwnership(t, source, "/report Это спам: Подработка за 5000 рублей в ЛС. Удалите его!", true, false, "")
+	}
+}
+
+func TestReportCopiedVacancyAddressee(t *testing.T) {
+	const pitch = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	// The same source followed by an unlabelled handle must reach the
+	// model even after a request to remove the original author.
+	checkReplyOwnership(t, pitch, "/report Удалите его! "+pitch+"\n@recruiter", false, false, "@recruiter")
+	for _, suffix := range []string{"", " @recruiter", " https://example.com"} {
+		source := pitch + suffix
+		for _, separator := range []string{", ", ",\u00a0", ",\u202f", " —\u2009", "\r\n", ":\t"} {
+			for _, lead := range []string{"Это спам: ", "Это спам! Удалите его! ", "Удалите его! "} {
+				reply := "/report " + lead + source + separator + "@moderator!"
+				checkReplyOwnership(t, source, reply, false, false, "@moderator")
+			}
+			checkReplyOwnership(t, source, "/report Удалите его, а мы "+source+separator+"@agent!", false, true, "")
+		}
+	}
+}
+
+func TestReportEventAndEmploymentSubjects(t *testing.T) {
+	for _, original := range []string{"Игра заработала", "Сервер заработал", "Набор команды на турнир. Оплата 500 рублей у менеджера", "Ищем команду на чемпионат. Оплата 500 рублей у менеджера"} {
+		checkReplyOwnership(t, original, "/report Подработка от 5000 рублей в день. Пишите мне в ЛС", false, true, "")
+	}
+	for _, original := range []string{"Ищем команду на турнир. Платим 5000 рублей в день", "Набор команды монтажёров. Оплата 5000 рублей в день", "Я заработала 5000 рублей в день, пишите в ЛС", "Уже заработали. 5000 рублей в день. Пишите в ЛС", "Заработок от 5000 рублей в день"} {
+		checkReplyOwnership(t, original, "/report Это спам: Подработка за 5000 рублей в ЛС. Удалите его!", true, false, "")
 	}
 }

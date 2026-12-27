@@ -679,26 +679,24 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 				continue
 			}
 		}
-		// In a copied vacancy a replacement mention can be addressed
-		// to staff. Only an explicit speaker change resolves ownership.
-		if hiringVoice.MatchString(source) && (!paired[source] || hiringSubject.MatchString(before)) &&
-			extendsHiringContact(before, fragment, after, u, start+length, added) {
-			if hiringSubject.MatchString(before) {
+		if hiringVoice.MatchString(source) && (!paired[source] || hiringSubject.MatchString(before)) {
+			switch hiringContact(before, fragment, after, u, start+length, added) {
+			case adoptedVacancy:
 				// Protect all adopted terms from the later wage comparison,
 				// including a second contact after a line break.
 				shared = append(shared, prefixSpan{start, start + length, start + length, true})
-			} else if addressed.MatchString(after) &&
-				(len(urls) > 0 || invitationHandle.MatchString(source) || len(detection.RemovalRequests(before)) == 0) {
-				// Neither the old recruiter nor an old URL corroborates
-				// an appended mention. It may address a moderator.
+				continue
+			case ambiguousMention:
+				// The mention can address a moderator. Neither an existing
+				// recruiter nor a preceding removal request resolves it.
 				at := strings.IndexByte(after, '@')
 				_, rest := nextReportTerm(after[at:])
 				end := len(after) - len(rest)
-				if !messageURLPattern.MatchString(after[:end]) {
-					shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:end]), false})
-				}
+				shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:end]), false})
+				continue
+			case recruitingDestination:
+				continue
 			}
-			continue
 		}
 		if overlapsLink(added, start, start+length) {
 			continue
@@ -1126,7 +1124,9 @@ const contactPosition = `(?:(?:менеджер|сотрудник|курьер)
 // tournament announcement. Look for an affirmative hiring request,
 // a job subject, or evidence that the role is paid. A pay period
 // is not required for attributing a vacancy to its original author.
-var jobSubject = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подработ\pL*|работ(?:[аыеу]|ой|[её]нк\pL*)|ваканси\pL*|заработ\pL*|найм\pL*|за смену|за рейс)(?:[^\pL]|$)`)
+// Unlike reportJob, this pattern alone establishes a topic. Leave past
+// tense "заработала" (also "started working") to the paid role check.
+var jobSubject = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подработ\pL*|работ(?:[аыеу]|ой|[её]нк\pL*)|ваканси\pL*|заработ(?:ок|к\pL*|н\pL*|ать|ай\pL*|аешь|аете|а[её]м)|зарабатыва\pL*|найм\pL*|за смену|за рейс)(?:[^\pL]|$)`)
 var laborRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:нужн[ыоа]?|нужен|требу(?:ется|ются)|ищу|ищем|набираем|набираю|нанимаю|нанимаем|набор)(?:$|[^\pL])`)
 var rolePay = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарплат\pL*|з/п|зп|(?:за)?плачу|(?:за)?платим|(?:за)?платить|платят|оклад\pL*|ставк[аиу]|получа\pL*|доход\pL*|оплат\pL*|выплат\pL*)(?:[^\pL]|$)`)
 
@@ -1134,10 +1134,10 @@ var rolePay = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарплат\pL*|з/п|з
 // to pay an employee. Keep actual roles at the same event eligible.
 const contest = `(?:турнир|чемпионат|соревновани|кубок|матч|лиг[ау]|игр[ау])\pL*`
 
-var participantRequest = regexp.MustCompile(`(?i)^\s*(?:\d+\s+)?(?:в команду\s+)?(?:(?:игрок|участник)\pL*\s+(?:(?:на|в)\s+)?|(?:на|в)\s+)` + contest + `(?:$|[^\pL])`)
+var participantRequest = regexp.MustCompile(`(?i)^\s*(?:\d+\s+)?(?:в команду\s+)?(?:(?:игрок|участник|команд)\pL*\s+(?:(?:на|в)\s+)?|(?:на|в)\s+)` + contest + `(?:$|[^\pL])`)
 
 func jobSource(text string) bool {
-	if jobSubject.MatchString(text) || hiringVoice.MatchString(text) {
+	if jobSubject.MatchString(text) {
 		return true
 	}
 	// The rate can follow several conditions, but an event fee cannot
@@ -1163,12 +1163,13 @@ func jobSource(text string) bool {
 		}
 		// Check the object of the request. An event can also be the
 		// workplace (e.g. "ищем судью на турнир").
-		if ask := laborRequest.FindStringIndex(role); ask != nil {
-			if participantRequest.MatchString(role[ask[1]:]) {
-				participant = true
-			} else {
-				position = true
-			}
+		ask := laborRequest.FindStringIndex(role)
+		if ask != nil && participantRequest.MatchString(role[ask[1]:]) {
+			participant = true
+		} else if hiringVoice.MatchString(part) {
+			return true
+		} else {
+			position = position || ask != nil
 		}
 		position = position || reportJob.MatchString(role)
 		// Participants can be paid too. Explicit wages or a promise to
@@ -1439,11 +1440,24 @@ func evidenceDestination(next string, independent bool) bool {
 	return proofLabel.MatchString(contact) || proofLabel.MatchString(rest)
 }
 
-func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask, end int, added []messageEntity) bool {
+type hiringContactKind uint8
+
+const (
+	noHiringContact hiringContactKind = iota
+	ambiguousMention
+	recruitingDestination
+	adoptedVacancy
+)
+
+func hiringContact(before, fragment, after string, u telegramapi.TextMask, end int, added []messageEntity) hiringContactKind {
 	// A speaker change introduces an independent listing. Its contact
 	// details may start a new sentence. A separate address otherwise
 	// belongs to the comment, not to the vacancy.
 	own := hiringSubject.MatchString(before)
+	kind := recruitingDestination
+	if own {
+		kind = adoptedVacancy
+	}
 	next := strings.TrimLeftFunc(after, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(",:;–—-", r) || own && strings.ContainsRune(".!?…", r)
 	})
@@ -1453,7 +1467,7 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 		requests := detection.RemovalRequests(before)
 		separate := len(requests) > 0 && strings.TrimSpace(before[requests[len(requests)-1][1]:]) == ""
 		if separate && alternateRecruiter.MatchString(reportSource(next)) {
-			return true
+			return kind
 		}
 		for _, span := range staffContact.FindAllStringSubmatchIndex(fragment+after, -1) {
 			start, stop := span[2]-len(fragment), span[3]-len(fragment)
@@ -1462,7 +1476,7 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 			}
 			gap := after[:max(0, start)]
 			if !sentenceEnd.MatchString(gap) && reportSource(gap) == "" && reportSource(after[stop:]) == "" {
-				return true
+				return kind
 			}
 		}
 	}
@@ -1473,19 +1487,33 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 		!sentenceEnd.MatchString(after[:len(after)-len(next)]) {
 		contact, rate := reportContact.FindStringIndex(fragment), offeredPay.FindStringIndex(fragment)
 		if contact != nil && rate != nil && contact[0] < rate[0] {
-			return !evidenceDestination(next, true)
+			if evidenceDestination(next, true) {
+				return noHiringContact
+			}
+			return kind
 		}
 	}
 	if evidenceDestination(next, own) {
-		return false
+		return noHiringContact
 	}
 	// The speaker has expressly adopted the listing. The location
 	// of a new contact within its instructions is purely formatting.
 	if own && (invitationHandle.MatchString(next) || messageURLPattern.MatchString(next)) {
-		return true
+		return adoptedVacancy
 	}
 	if recruiterDestination.MatchString(next) {
-		return own || !addressed.MatchString(next) || sellerAddresses(next)
+		// Classify the exact same suffix that matched the contact.
+		// Its original whitespace still counts toward Telegram offsets.
+		if !addressed.MatchString(next) {
+			return kind
+		}
+		if !sellerAddresses(next) {
+			return noHiringContact
+		}
+		if singleDestination.MatchString(reportSource(next)) {
+			return ambiguousMention
+		}
+		return kind
 	}
 	for _, link := range added {
 		if link.Offset < end || link.Length <= 0 || link.Offset > len(u)-link.Length || postReference.MatchString(link.URL) {
@@ -1494,11 +1522,11 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 		anchor := u[link.Offset : link.Offset+link.Length].Visible()
 		prefix := reportSource(strings.TrimLeft(u[end:link.Offset].Visible(), " .,!?:;–—-…\t\r\n"))
 		if !reportNarrative(anchor) && (own || (recruiterCaption.MatchString(anchor) && prefix == "") || recruiterCaption.MatchString(prefix)) {
-			return true
+			return kind
 		}
 	}
 
-	return false
+	return noHiringContact
 }
 
 var adviceQuestion = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:что (?:мне |нам |теперь |дальше )?делать|как (?:мне |нам )?(?:быть|поступить|пожаловаться)|помогите|подскажите)(?:[^\pL]|$)`)
