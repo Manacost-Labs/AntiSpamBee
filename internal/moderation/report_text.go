@@ -294,8 +294,21 @@ func splitContactNote(text string) contactNote {
 // An inbox or a label can be all that remains of the contact line.
 // Match like with like, requiring the same product and terms. Explicit
 // addresses and changes to the price remain outside this comparison.
-func copiedContactLen(original, excerpt, tail string) int {
+func copiedContactLen(original, excerpt, after string, firstEnd int) int {
 	old := splitContactNote(original)
+	// First compare the complete contact line, including an inbox
+	// placed after a qualifier. A later matching payment clause can
+	// extend the copy across line and sentence boundaries.
+	if n := old.matchContact(excerpt, after[:firstEnd]); n > 0 {
+		return n
+	}
+	if old.qualifier == "" || firstEnd >= len(after) {
+		return 0
+	}
+	return old.matchContact(excerpt, after)
+}
+
+func (old contactNote) matchContact(excerpt, tail string) int {
 	rest, offsets := reportCopyText(tail)
 	words := strings.Fields(rest)
 	quote := splitContactNote(excerpt + " " + strings.Join(words, " "))
@@ -324,9 +337,6 @@ func copiedContactLen(original, excerpt, tail string) int {
 			pos += strings.Index(rest[pos:], word) + len(word)
 		}
 		end = offsets[pos]
-		if continuesCroppedOffer(detection.TrimOfferDecoration(reportSource(tail[end:])), "") {
-			return 0
-		}
 	}
 	a, b := old.wording, quote.wording
 	if inboxAddress.MatchString(a) && inboxAddress.MatchString(b) ||
@@ -522,6 +532,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	// and a signature. Avoid treating an arbitrary middle phrase as
 	// a copy, especially a price shared by different offers.
 	var redacted []string
+	var contactTail string
 	contacts := make(map[int]bool)
 	lastContact := 0
 	keep, shared := alignReportContacts(original, text, view, offsets, add)
@@ -553,10 +564,11 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	// Do not let a long shared qualifier at the end of an inbox
 	// instruction win over the actual offer. Keep the unabridged
 	// source in the alternatives above for exact copies.
-	if lastContact == len(redacted) && len(contacts) == 0 {
+	if lastContact > 0 && len(contacts) == 0 {
 		note := splitContactNote(original)
 		if words := strings.Fields(note.body); len(words) >= 2 && note.qualifier != "" &&
 			(reportContact.MatchString(note.wording) || contactLabel.MatchString(note.wording)) {
+			contactTail = original[len(note.body):]
 			redacted = words
 		}
 	}
@@ -567,6 +579,11 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	if len(cut) >= 2 && (len(cut) > len(longest) || reportedDestination.MatchString(strings.Join(longest, " "))) {
 		cropped = strings.Join(cut, " ")
 		add(cropped)
+		// If only the greeting was omitted, match the entire listing
+		// before considering any single sentence as an excerpt.
+		if contactTail != "" && hiringVoice.MatchString(cropped) {
+			add(cropped + contactTail)
+		}
 	}
 	var excerpt string
 	if len(longest) >= 2 {
@@ -630,10 +647,18 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 			if adjacent {
 				tail, next = nextReportTerm(next)
 			}
-			if n := copiedContactLen(original, source, after[:len(after)-len(next)]); n > 0 {
+			if n := copiedContactLen(original, source, after, len(after)-len(next)); n > 0 {
 				fragment += after[:n]
 				length = unitsLen(fragment)
 				after = after[n:]
+				// The match may have spanned several literal sentences.
+				// If there is a new destination, retain the whole listing,
+				// including matching conditions between its title and URL.
+				keepUntil = hi + n
+				rest, next := nextReportTerm(after)
+				if continuesCroppedOffer(rest, next) {
+					continue
+				}
 			} else if (!adjacent || contactOfNewOffer(fragment, tail)) && continuesCroppedOffer(tail, next) {
 				continue
 			}
@@ -1087,7 +1112,7 @@ func jobSource(text string) bool {
 		// A later "пишите в ЛС" does not make the worker receiving
 		// the advertised amount a contact person.
 		role := part
-		if to := staffEnquiry.FindStringIndex(part); to != nil && !wages {
+		if to := staffEnquiry.FindStringIndex(part); to != nil && (!wages || !rolePreposition.MatchString(part[to[0]:to[1]])) {
 			role = part[:to[0]]
 		}
 		position = position || laborRequest.MatchString(role) || reportJob.MatchString(role)
@@ -1095,6 +1120,7 @@ func jobSource(text string) bool {
 	return position && pay
 }
 
+var rolePreposition = regexp.MustCompile(`(?i)^[^\pL]*[ку][^\pL]*$`)
 var staffEnquiry = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:вопрос\pL*|подробност\pL*|уточн\pL*|поможет|ответит|связ\pL*|контакт\pL*|обращай\pL*|(?:на)?пиш\pL*|запис\pL*|узна\pL*|к|у)(?:$|[^\pL])`)
 
 var prizeTerms = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:приз\pL*|выигрыш\pL*|победител\pL*|наград\pL*)(?:[^\pL]|$)`)
@@ -1150,6 +1176,13 @@ var jobContactSpan = regexp.MustCompile(`(?i)(?:^|[\s\p{Z}])(` +
 	`(?:[\s\p{Z}]+(` + saleAddress + `))?(?:$|[\s\p{Z}])`)
 var wageAmount = regexp.MustCompile(`[0-9]+`)
 
+func moderatorAddressee(gap, rest string) bool {
+	if directContact.MatchString(rest) || callbackRequest.MatchString(rest) || asksForAdvice(rest) {
+		return true
+	}
+	return moderatorRequest(rest) && (sentenceEnd.MatchString(gap) || len(detection.RemovalRequests(rest)) == 0)
+}
+
 func maskJobContacts(u telegramapi.TextMask, original string, added []messageEntity, paired []prefixSpan) []prefixSpan {
 	text := u.Visible()
 	view, offsets := reportCopyText(text)
@@ -1182,10 +1215,24 @@ func maskJobContacts(u telegramapi.TextMask, original string, added []messageEnt
 		if m[6] >= 0 {
 			addr := view[m[6]:m[7]]
 			mention := strings.HasPrefix(addr, "@")
-			if postReference.MatchString(addr) || mention && (moderatorRequest(rest) || directContact.MatchString(rest) || callbackRequest.MatchString(rest)) {
+			if postReference.MatchString(addr) {
 				continue
 			}
-			if !sameWage || !slices.ContainsFunc(words, func(word string) bool { return sameDestinations([]string{addr}, []string{word}) }) {
+			sameAddress := slices.ContainsFunc(words, func(word string) bool {
+				return sameDestinations([]string{addr}, []string{word})
+			})
+			// Compare the contact before interpreting the request. A
+			// comma before "удалите" does not detach a listing's address.
+			// A separate addressee or callback belongs to the complaint.
+			if mention && !sameAddress && moderatorAddressee(text[offsets[m[5]]:offsets[m[6]]], rest) {
+				if sameWage && !overlapsLink(added, start, end) &&
+					(sentenceEnd.MatchString(text[offsets[m[5]]:offsets[m[6]]]) ||
+						directContact.MatchString(reportSource(view[m[4]:m[5]]))) {
+					u.Remove(start, unitsLen(text[:offsets[m[5]]])-start)
+				}
+				continue
+			}
+			if !sameWage || !sameAddress {
 				// A new wage with its own destination is a separate
 				// listing. With the same wage a new mention might be
 				// addressed to a moderator, requiring corroboration.
@@ -1356,6 +1403,16 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 			if !sentenceEnd.MatchString(gap) && reportSource(gap) == "" && reportSource(after[stop:]) == "" {
 				return true
 			}
+		}
+	}
+	// A bare URL attached to the advertised rate is part of the
+	// vacancy even when the inbox instruction precedes the rate.
+	// An evidence caption or Telegram post still identifies a report.
+	if url := messageURLPattern.FindStringIndex(next); url != nil && url[0] == 0 &&
+		!sentenceEnd.MatchString(after[:len(after)-len(next)]) {
+		contact, rate := reportContact.FindStringIndex(fragment), offeredPay.FindStringIndex(fragment)
+		if contact != nil && rate != nil && contact[0] < rate[0] {
+			return !evidenceDestination(next, true)
 		}
 	}
 	if evidenceDestination(next, own) {
