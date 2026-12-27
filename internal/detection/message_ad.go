@@ -435,7 +435,7 @@ func detectCommercialPromotion(combined string, hasLink bool, rulePrefix string)
 
 // MediaOffer is a local review hint. Speech recognition often spells out
 // currency and abbreviations. Never treat this interpretation as proof.
-func (d *MessageAdDetector) MediaOffer(value string) bool {
+func (d *MessageAdDetector) MediaOffer(value string, sticker bool) bool {
 	value = strings.NewReplacer("ви пи эн", "vpn", "вэ пэ эн", "впн", "ви пи н", "vpn").Replace(strings.ToLower(value))
 	content := MessageContent{Text: value}
 	if IsAdDiscussion(content) {
@@ -446,9 +446,31 @@ func (d *MessageAdDetector) MediaOffer(value string) bool {
 		return true
 	}
 	text := normalize(value)
+	if containsOfferToken(text, "vpn", "впн") {
+		if containsOfferToken(text, "жми", "нажми", "кликай") && !containsAny(text, "не жми", "не нажми", "не кликай") {
+			return true
+		}
+		// Sticker artwork can leave only the product name and OCR debris.
+		// Keep this weak signal out of ordinary video and audio transcripts.
+		if sticker && !strings.Contains(value, "?") && stickerLabelOnly(text) {
+			return true
+		}
+	}
 	return (containsAny(text, "работенк", "работа", "подработк", "ваканси", "заработ") &&
 		containsAny(text, "тысяч", "рублей", "оплата", "в день", "за смену") &&
 		(containsAny(text, "пишите", "пиши", "в личку", "легкая", "быстрая", "в профиле", "подробности", "без вложений") ||
 			containsAny(text, "тысяч рублей", "тысячи рублей") && containsAny(text, "на день", "за день", "в день", "за смену", "за час"))) ||
 		(vpnSpelling.MatchString(text) && containsAny(text, "подключ", "скача", "установ", "бесплатн", "пробн") && containsAny(text, "ссылк", "в профиле", "рублей", "пишите", "в описании"))
+}
+
+func stickerLabelOnly(text string) bool {
+	if len([]rune(text)) > 24 {
+		return false
+	}
+	for _, word := range strings.Fields(text) {
+		if len([]rune(word)) > 2 && !containsOfferToken(word, "vpn", "впн") {
+			return false
+		}
+	}
+	return true
 }

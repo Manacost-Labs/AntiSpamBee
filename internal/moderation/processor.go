@@ -260,7 +260,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 				if localWarning {
 					messageSignal.EvidenceCoverage = 0
 				}
-				if p.messages.MediaOffer(recognized) {
+				if p.messages.MediaOffer(recognized, attachment.Sticker != nil) {
 					// Recognizer output is deliberately excluded from model input,
 					// review excerpts and evidence. Only a hint survives the scan.
 					score, confidence := .90, .50
