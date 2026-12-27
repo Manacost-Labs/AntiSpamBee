@@ -384,7 +384,12 @@ func profileOffer(profile Profile) (string, []string) {
 		} else if shortSolicitation(raw, link) {
 			reasons = []string{ReasonCommercialPromotion, ReasonShortSolicitation}
 		} else if raw == profile.DisplayName {
+			// Display names are deliberately excluded from combinedText.
+			// Apply the same rules locally without lending a name another
+			// field's contact details or authorizing action on the name.
 			if score, why, _ := detectCommercialPromotion(raw, link, "PROFILE_"); score >= .9 {
+				reasons = why
+			} else if score, why, _ := detectRestrictedPromotion(raw, link, "PROFILE_"); score >= .9 {
 				reasons = why
 			}
 		}
