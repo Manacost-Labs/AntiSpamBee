@@ -1030,7 +1030,12 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 		}
 	}
 	sharedPrefix := slices.ContainsFunc(prefixes, func(span prefixSpan) bool {
-		return !span.independent && !slices.Contains(u[span.start:span.end], 0)
+		// Quoting a brand or one line does not make the rest of the
+		// copied offer the reporter's own. Ignore only fully masked
+		// prefixes and leftover separators around a quotation.
+		return !span.independent && strings.ContainsFunc(u[span.start:span.end].Visible(), func(r rune) bool {
+			return unicode.IsLetter(r) || unicode.IsNumber(r)
+		})
 	})
 	if sharedPrefix {
 		if independent, kept, ok := separateReportOffer(u, prefixes, original, links); ok {

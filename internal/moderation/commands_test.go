@@ -2,6 +2,7 @@ package moderation
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -2167,8 +2168,12 @@ func checkListingOwnership(t *testing.T, text string, report, enforce bool, prov
 	checkReplyOwnership(t, "Привет", text, report, enforce, provisional)
 }
 
-func checkReplyOwnership(t *testing.T, original, text string, report, enforce bool, provisional string) {
+func checkReplyOwnership(t *testing.T, original, text string, report, enforce bool, provisional string, entities ...messageEntity) {
 	t.Helper()
+	raw, err := json.Marshal(entities)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, chat := range []int64{-1001, -1002} {
 		for _, score := range []float64{0, .96} {
 			st := &recordingStore{}
@@ -2184,7 +2189,7 @@ func checkReplyOwnership(t *testing.T, original, text string, report, enforce bo
 			if err != nil {
 				t.Fatal(err)
 			}
-			ev := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, text, original))
+			ev := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"entities":%s,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, text, raw, original))
 			if err := r.Process(context.Background(), ev); err != nil {
 				t.Fatal(err)
 			}
@@ -3259,5 +3264,34 @@ func TestReportEventAndEmploymentSubjects(t *testing.T) {
 	}
 	for _, original := range []string{"Ищем команду на турнир. Платим 5000 рублей в день", "Набор команды монтажёров. Оплата 5000 рублей в день", "Я заработала 5000 рублей в день, пишите в ЛС", "Уже заработали. 5000 рублей в день. Пишите в ЛС", "Заработок от 5000 рублей в день"} {
 		checkReplyOwnership(t, original, "/report Это спам: Подработка за 5000 рублей в ЛС. Удалите его!", true, false, "")
+	}
+}
+
+func TestReportPartiallyQuotedPrefix(t *testing.T) {
+	const lead = "/report Это спам: "
+	const ad = "Продам аккаунт за 6500 рублей в ЛС"
+	for _, kind := range []string{"guillemets", "blockquote", "expandable_blockquote"} {
+		t.Run(kind, func(t *testing.T) {
+			brand := "Доставку"
+			var entities []messageEntity
+			if kind == "guillemets" {
+				brand = "«" + brand + "»"
+			} else {
+				entities = []messageEntity{{Type: kind, Offset: unitsLen(lead + "Ищем сотрудников в "), Length: unitsLen(brand)}}
+			}
+			pitch := "Ищем сотрудников в " + brand + ", удаленная работа, 5000 рублей в день, пишите в ЛС "
+			original := pitch + "@recruiter"
+			checkReplyOwnership(t, original, lead+original, true, false, "", entities...)
+			for _, body := range []string{lead + original + ", @moderator!", lead + pitch + "@moderator!"} {
+				checkReplyOwnership(t, original, body, false, false, "@moderator", entities...)
+				kept, _, shared := authoredContent(body, reportOrigin{Text: original}, entities)
+				if !shared || strings.Contains(kept, "Доставку") || !strings.Contains(kept, "5000") {
+					t.Errorf("surviving copy %q shared=%v", kept, shared)
+				}
+				// A separate offer does not inherit the copied vacancy's
+				// attribution, even if the vacancy is only partly masked.
+				checkReplyOwnership(t, original, body+" "+ad, false, true, "", entities...)
+			}
+		})
 	}
 }
