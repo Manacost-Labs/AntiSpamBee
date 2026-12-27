@@ -135,7 +135,7 @@ func shortSolicitation(value string, hasLink bool) bool {
 	if len([]rune(value)) > 360 {
 		return false
 	}
-	text := normalize(withoutSalesAssurances(value))
+	text := normalize(WithoutSalesAssurances(value))
 	// Do not enforce a quoted pitch as if the person reporting it wrote it.
 	if strings.ContainsAny(value, "«“„‘\"") || strings.HasPrefix(strings.TrimSpace(value), ">") ||
 		compactOfferDiscussion(text) || IsPromotionWarning(value) ||

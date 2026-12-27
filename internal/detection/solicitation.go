@@ -66,10 +66,11 @@ func questionsQuotedPitch(raw string) bool {
 	}
 }
 
-// A question about a possible scam protects its author. A question in
+// WithoutSalesAssurances omits seller assurances from discussion and
+// complaint cues, while preserving questions about scams. A question in
 // another sentence ("Интересны детали?") does not make a seller's
 // assurance a question. Remove only the denial from the discussion check.
-func withoutSalesAssurances(raw string) string {
+func WithoutSalesAssurances(raw string) string {
 	if !scamDenial.MatchString(raw) || scamQuestion.MatchString(raw) {
 		return raw
 	}
@@ -126,7 +127,7 @@ func IsAdDiscussion(m MessageContent) bool {
 			return base + link[len(strings.TrimRight(link, ".!…")):]
 		})
 	}
-	raw = withoutSalesAssurances(raw)
+	raw = WithoutSalesAssurances(raw)
 	text := normalize(raw)
 	if containsAny(text, "оформить заказ", "сделать заказ", "как заказать", "где заказать", "как оплатить заказ") &&
 		(containsOfferToken(text, "как", "где", "можно", "ли", "подскажите", "помогите", "получается", "почему") || strings.Contains(raw, "?")) {
