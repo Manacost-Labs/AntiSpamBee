@@ -31,6 +31,10 @@ type reportOrigin struct {
 	CaptionEntities []messageEntity `json:"caption_entities"`
 }
 
+func (src reportOrigin) content() string {
+	return strings.TrimSpace(src.Text + " " + src.Caption)
+}
+
 func (src reportOrigin) newLinks(entities []messageEntity) []messageEntity {
 	var added []messageEntity
 	for _, e := range entities {
@@ -309,6 +313,26 @@ func copiedContactNote(original, excerpt, tail string) bool {
 	return len(strings.Fields(quote.body)) >= 2 && strings.HasSuffix(" "+strings.ToLower(old.body), " "+strings.ToLower(quote.body))
 }
 
+// Compare each pair of destinations from right to left. A bystander's
+// introduction can itself contain contact words ("Что мне делать?").
+// Keep the original indexes of all substantive words, so an unmatched
+// introduction never becomes part of the quoted offer or its offsets.
+func contactTerms(words []string, c offerContact) []int {
+	body := strings.Join(words[c.first:c.index], " ")
+	spans := contactWording.FindAllStringIndex(body, -1)
+	var terms []int
+	for i, pos := c.first, 0; i < c.index; i++ {
+		for len(spans) > 0 && spans[0][1] <= pos {
+			spans = spans[1:]
+		}
+		if len(spans) == 0 || pos < spans[0][0] {
+			terms = append(terms, i)
+		}
+		pos += len(words[i]) + 1
+	}
+	return terms
+}
+
 // A destination can sit between the heading and the payment terms.
 // Keep the matching words on both sides together. Compare addresses
 // separately because a replacement handle may address a moderator.
@@ -318,9 +342,9 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 	if len(old) == 0 {
 		return nil, nil
 	}
-	notes := make([]contactNote, len(old))
+	terms := make([][]int, len(old))
 	for i, c := range old {
-		notes[i] = splitContactNote(strings.Join(source[c.first:c.index], " "))
+		terms[i] = contactTerms(source, c)
 	}
 	positions := make([]int, len(reply))
 	pos := 0
@@ -333,40 +357,37 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 		j := contact.index
 		var best offerContact
 		size, stop, first := 0, 0, j
-		limits := []int{j}
-		note := splitContactNote(strings.Join(reply[contact.first:j], " "))
-		if note.wording != "" {
-			limits = append(limits, contact.first+len(strings.Fields(note.body)))
-		}
-		// Prefer the longest matching passage. In a tie prefer more
-		// verbatim words and then an unchanged destination.
-		for _, limit := range limits {
-			for k, candidate := range old {
-				stopAt := candidate.index
-				if limit != j && note.qualifier != "" {
-					if !strings.EqualFold(note.qualifier, notes[k].qualifier) {
-						continue
-					}
-					stopAt = candidate.first + len(strings.Fields(notes[k].body))
+		body := contactTerms(reply, contact)
+		start := 0
+		for k, candidate := range old {
+			// Prefer a complete literal match, including unchanged
+			// qualifiers on either side of the instruction.
+			for i := candidate.index; i >= candidate.first+max(2, j-first); i-- {
+				n := 0
+				for i-n > candidate.first && j-n > contact.first && strings.EqualFold(source[i-n-1], reply[j-n-1]) {
+					n++
 				}
-				for i := stopAt; i >= candidate.first+max(2, limit-first); i-- {
-					n := 0
-					for i-n > candidate.first && limit-n > contact.first && strings.EqualFold(source[i-n-1], reply[limit-n-1]) {
-						n++
-					}
-					if n < 2 || limit-n > first {
-						continue
-					}
-					if limit-n < first || n > size || (n == size && i == candidate.index && source[i] == reply[j]) {
-						best, size, stop, first = candidate, n, i, limit-n
-					}
+				if n < 2 || j-n > first {
+					continue
 				}
+				if j-n < first || n > size || (n == size && i == candidate.index && source[i] == reply[j]) {
+					best, size, start, stop, first = candidate, n, i-n, i, j-n
+				}
+			}
+			// Only contact language can differ within this suffix.
+			// Terms, including the price and product, must still match.
+			a, b := terms[k], body
+			n := 0
+			for n < len(a) && n < len(b) && strings.EqualFold(source[a[len(a)-1-n]], reply[b[len(b)-1-n]]) {
+				n++
+			}
+			if n >= 2 && b[len(b)-n] < first {
+				best, size, start, stop, first = candidate, n, a[len(a)-n], candidate.index, b[len(b)-n]
 			}
 		}
 		if size < 2 {
 			continue
 		}
-		start := stop - size
 		lo := offsets[positions[first]]
 		// A shared contact instruction such as "по ссылке" or "пишите
 		// в ЛС" does not make an unrelated pitch a quotation.
@@ -833,6 +854,14 @@ func continuesOffer(after string) bool {
 
 func maskReportEvidence(u telegramapi.TextMask, original string, added []messageEntity) []prefixSpan {
 	sharedPrefix := maskReportCopy(u, original, added)
+	// An introductory request may precede the complaint label. Keep
+	// both out of a matched offer whose address actually changed.
+	for _, span := range sharedPrefix {
+		lead := u[:span.start].Visible()
+		if at, _ := detection.OfferAttribution(lead); at < 0 && (reportLabel.MatchString(lead) || asksForAdvice(lead) && reportComment(lead, true)) {
+			u.Remove(0, span.start)
+		}
+	}
 	text := u.Visible()
 	if label := reportPrefix.FindString(text); label != "" {
 		u.Remove(0, unitsLen(label))
@@ -862,14 +891,14 @@ func maskReportEvidence(u telegramapi.TextMask, original string, added []message
 // that pitch. Check the other text on its own, without borrowing the
 // title, destination or links from any ambiguous passage. Keep the
 // original for classification if there is no separate actionable offer.
-func separateReportOffer(u telegramapi.TextMask, prefixes []prefixSpan, original string, links []messageEntity) (string, []messageEntity, bool) {
+func separateReportOffer(u telegramapi.TextMask, prefixes []prefixSpan, source reportOrigin, links []messageEntity) (string, []messageEntity, bool) {
 	other := slices.Clone(u)
 	for _, span := range prefixes {
 		if !span.replacementURL {
 			other.Remove(span.start, span.offerEnd-span.start)
 		}
 	}
-	maskReportNarrative(other, original, links, prefixes)
+	maskReportNarrative(other, source, links, prefixes)
 	text, kept := other.Remaining(links)
 	if text == "" {
 		return "", nil, false
@@ -896,7 +925,7 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 	}
 
 	u := telegramapi.NewTextMask(text)
-	original := strings.TrimSpace(source.Text + " " + source.Caption)
+	original := source.content()
 	var prefixes []prefixSpan
 	if report {
 		u.Remove(0, commandEnd)
@@ -926,14 +955,14 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 		return !span.replacementURL && !slices.Contains(u[span.start:span.end], 0)
 	})
 	if sharedPrefix {
-		if independent, kept, ok := separateReportOffer(u, prefixes, original, links); ok {
+		if independent, kept, ok := separateReportOffer(u, prefixes, source, links); ok {
 			return independent, kept, false
 		}
 	}
 	if report && remaining != "" && !sharedPrefix {
 		// Remove evidence and moderator-directed comments with their links
 		// before any price, handle or destination can count toward a sale.
-		if maskReportNarrative(u, original, links, prefixes) {
+		if maskReportNarrative(u, source, links, prefixes) {
 			remaining, links = u.Remaining(links)
 		}
 		if len(links) == 0 && (reportLabel.MatchString(remaining) ||
@@ -990,7 +1019,7 @@ const inbox = `(?:в лс|в личку|в директ|в личные сооб
 var (
 	jobListing = regexp.MustCompile(jobTerms + `(?:[, ]+(?:(?:на)?писать )?` + salesContact + `)?$`)
 	// The contact must directly follow the rate in the very same listing.
-	jobDestination = regexp.MustCompile(jobTerms + `[,; ]+(?:(?:на)?пиши(?:те)? ` + inbox +
+	jobDestination = regexp.MustCompile(jobTerms + `[,; ]+(?:(?:на)?пиши(?:те)? (?:мне |нам )?` + inbox +
 		`(?:[ ,:]+` + saleAddress + `)?|` + inbox + ` ` + salesHandle + `)$`)
 	postReference  = regexp.MustCompile(`(?i)(?:t|telegram)\.me/(?:c/\d+|[a-z][a-z0-9_]+)/\d+(?:$|[^\pL\pN_])`)
 	productListing = regexp.MustCompile(`(?i)^(?:продажа|распродажа) [\pL\pN_-]+(?: ` + salesPrice + `)? (?:` +
@@ -1020,28 +1049,24 @@ func jobSource(text string) bool {
 	if jobSubject.MatchString(text) || hiringVoice.MatchString(text) {
 		return true
 	}
-	// A paid request may give the rate separately and need not name
-	// a specific profession. An incidental staff title, on the other
-	// hand, must be tied to pay in the same clause or an adjacent rate.
-	if laborRequest.MatchString(text) && (offeredPay.MatchString(text) || rolePay.MatchString(text)) {
-		return true
+	// A heading and the payment terms can be separated by any number
+	// of working conditions. Exclude amounts describing prizes rather
+	// than wages, even when the organizer is recruiting players.
+	if !laborRequest.MatchString(text) && !reportJob.MatchString(text) {
+		return false
 	}
-	priorRole := false
 	for _, part := range sentenceEnd.Split(text, -1) {
-		line := detection.TrimOfferDecoration(part)
-		if line == "" {
+		if prizeTerms.MatchString(part) {
 			continue
 		}
-		if priorRole && jobRate.MatchString(line) {
-			return true
-		}
-		priorRole = reportJob.MatchString(line)
-		if priorRole && (rolePay.MatchString(line) || offeredPay.MatchString(line)) {
+		if rolePay.MatchString(part) || offeredPay.MatchString(part) {
 			return true
 		}
 	}
 	return false
 }
+
+var prizeTerms = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:приз\pL*|выигрыш\pL*|победител\pL*|наград\pL*)(?:[^\pL]|$)`)
 
 type reportTopics struct {
 	account, job, vpn bool
@@ -1078,10 +1103,48 @@ func jobSignal(signal detection.Signal) bool {
 		slices.Contains(signal.MatchedRules, "MESSAGE_AD_SHORT_SOLICITATION")
 }
 
+// A compact paraphrase may repeat the wage and contact even if
+// neither the job title nor the wording of the invitation is verbatim.
+// Compare the whole passage so a line break before the contact makes
+// no difference. New prices, products and destinations stay visible.
+var compactJobTerms = regexp.MustCompile(jobTerms + `(?: |$)`)
+var wageAmount = regexp.MustCompile(`[0-9]+`)
+
+func repeatsJobContact(passage, original string) bool {
+	view, _ := reportCopyText(passage)
+	listing := reportSource(view)
+	terms := compactJobTerms.FindString(listing)
+	if terms == "" {
+		return false
+	}
+	source, _ := reportCopyText(original)
+	words := strings.Fields(source)
+	if !slices.Contains(words, wageAmount.FindString(terms)) {
+		return false
+	}
+	tail := strings.TrimSpace(listing[len(terms):])
+	contacts := strings.Fields(tail)
+	if len(contacts) == 0 {
+		return false
+	}
+	if addr := contacts[len(contacts)-1]; singleDestination.MatchString(addr) {
+		if !slices.ContainsFunc(words, func(word string) bool {
+			return sameDestinations([]string{addr}, []string{word})
+		}) {
+			return false
+		}
+		tail = strings.TrimSpace(strings.TrimSuffix(tail, addr))
+		if tail == "" {
+			return true
+		}
+	} else if !inboxAddress.MatchString(reportSource(source)) {
+		return false
+	}
+	note := splitContactNote(tail)
+	return note.body == "" && note.qualifier == "" && note.wording != ""
+}
+
 func (topics reportTopics) standaloneListing(listing string) bool {
-	// A complete listing with a direct inbox instruction remains an
-	// offer when the seller includes a destination. A Telegram post
-	// reference may instead identify the message being reported.
 	if jobDestination.MatchString(listing) && !postReference.MatchString(listing) {
 		return true
 	}
@@ -2010,7 +2073,9 @@ func linkedRecruiter(u telegramapi.TextMask, links []messageEntity, start, end i
 // Keep each independent solicitation and its supporting sentences. A
 // moderator request separates two passages: a new ad after that request
 // must not turn a description before it into the reporter's own pitch.
-func maskReportNarrative(u telegramapi.TextMask, original string, links []messageEntity, prefixes []prefixSpan) bool {
+func maskReportNarrative(u telegramapi.TextMask, source reportOrigin, links []messageEntity, prefixes []prefixSpan) bool {
+	original := source.content()
+	newLinks := source.newLinks(links)
 	text := u.Visible()
 	topics := topicsOf(original, text)
 	if at, _ := detection.OfferAttribution(text); at < 0 && !reportNarrative(text) && !reportRequest.MatchString(text) && !topics.shared(text) {
@@ -2019,20 +2084,22 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 	offset, passageStart := 0, 0
 	soliciting, hasContact := false, false
 	finish := func() {
-		if !soliciting && passageStart < offset {
+		if passageStart < offset {
 			passage := u[passageStart:offset].Visible()
-			// A generic request for a reply cannot establish authorship
-			// of a paraphrased sale. Evaluate the complete passage before
-			// deciding whether a contact belongs to an independent offer.
-			// A replacement URL in the copied invitation was already
-			// distinguished from evidence. Keep it with the matching
-			// words only if this passage still contains the entire span.
+			// Only the original destination can be a repeated contact.
+			// A hidden Telegram link may change without any visible edit.
+			repeated := topics.job && repeatsJobContact(passage, original)
+			if repeated {
+				soliciting = overlapsLink(newLinks, passageStart, offset)
+			}
+			// A replacement URL belongs to this passage only if the
+			// entire matching span survived citation filtering.
 			replaced := slices.ContainsFunc(prefixes, func(span prefixSpan) bool {
 				return span.replacementURL && span.start >= passageStart && span.offerEnd <= offset &&
 					!slices.Contains(u[span.start:span.offerEnd], 0)
 			})
-			if !replaced && (!hasContact || topics.shared(passage)) &&
-				!topics.independentOffer(passage, overlapsLink(links, passageStart, offset)) {
+			if !soliciting && !replaced && (repeated || (!hasContact || topics.shared(passage)) &&
+				!topics.independentOffer(passage, overlapsLink(links, passageStart, offset))) {
 				u.Remove(passageStart, offset-passageStart)
 			}
 		}

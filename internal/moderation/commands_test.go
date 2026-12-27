@@ -2902,3 +2902,79 @@ func TestReportHiringPaySchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestReportInstructionContext(t *testing.T) {
+	for _, tc := range []struct{ pitch, before, after, dest string }{
+		{"Бесплатный VPN, подключайся", "по этой ссылке", "по ссылке", "https://example.com"},
+		{"Бесплатный VPN, подключайся", "по этой ссылке ниже", "по ссылке ниже", "https://example.com"},
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "пишите мне в ЛС", "пишите в ЛС", "@recruiter"},
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "пишите мне в ЛС для записи", "пишите в ЛС для записи", "@recruiter"},
+	} {
+		for _, intro := range []string{"Что мне делать? ", "Мне опять прислали спам. ", "Что нам делать? Это спам: "} {
+			const end = ". Удалите его!"
+			src := tc.pitch + " " + tc.before + " " + tc.dest
+			reply := "/report " + intro + tc.pitch + " " + tc.after + " "
+			checkReplyOwnership(t, src, reply+tc.dest+end, true, false, "")
+			checkReplyOwnership(t, src, reply+"@moderator"+end, false, false, "@moderator")
+			checkReplyOwnership(t, src, reply+"https://example.net/deal"+end, false, true, "")
+		}
+	}
+}
+
+func TestReportPositionAndConditions(t *testing.T) {
+	for _, role := range []string{"Курьер на доставку", "Курьеры на доставку", "Водитель", "Сотрудник склада", "Менеджер по продажам"} {
+		for _, terms := range []string{"Гибкий график. Оплата", "Ежедневная оплата", "Стаж не обязателен. Работаем по выходным. Ставка", "Гибкий график. Полная занятость."} {
+			src := role + ". " + terms + " 13 000 рублей в день. Пишите в ЛС"
+			reply := "/report Это спам: Подработка за 13 000 рублей в ЛС. Удалите его!"
+			checkReplyOwnership(t, src, reply, true, false, "")
+		}
+	}
+}
+
+func TestReportParaphrasedDestination(t *testing.T) {
+	for _, dest := range []string{"https://example.com", "https://example.com/path?ref=2", "@recruiter"} {
+		for _, instruction := range []string{"пишите в ЛС ", "пишите мне в ЛС "} {
+			src := "Работа за 5000 рублей в день, " + instruction + dest
+			rep := "/report Это спам: Подработка за 5000 рублей в день, " + instruction
+			const end = ". Удалите его!"
+			checkReplyOwnership(t, src, rep+dest+end, true, false, "")
+			checkReplyOwnership(t, src, rep+dest+end+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+			checkReplyOwnership(t, src, rep+"https://example.com/new"+end, false, true, "")
+		}
+	}
+}
+
+func TestReportNonJobPayment(t *testing.T) {
+	for _, src := range []string{"Ищем игроков. Призовой фонд 10000 рублей", "Ищем игроков. Призовой фонд 10000 рублей. Уточняйте у нашего менеджера", "Запись на турнир. Оплата 500 рублей. Пишите нашему менеджеру в ЛС", "Победителям менеджер вручит 5000 рублей"} {
+		for _, call := range []string{"пишите в ЛС", "пишите мне в ЛС", "пишите нам в личку"} {
+			reply := "/report Подработка от 5000 рублей в день, " + call + " https://example.com"
+			checkReplyOwnership(t, src, reply, false, true, "")
+		}
+	}
+}
+
+func TestReportPayAndReplyContact(t *testing.T) {
+	for _, dest := range []string{"", " @recruiter", " https://example.com/ref"} {
+		for _, contact := range []string{". Пишите в ЛС", ", обращайтесь в ЛС", ", напишите в ЛС", ", пишите нам в личку"} {
+			source := "Курьер на доставку. График гибкий. Оплата 5 000 рублей в день, пишите в ЛС" + dest
+			complaint := "/report Это спам: Подработка за 5000 рублей в день" + contact + dest + ". Удалите его!"
+			checkReplyOwnership(t, source, complaint, true, false, "")
+			checkReplyOwnership(t, source, complaint+" Сделаю сайт, пишите в ЛС @web_store", false, true, "")
+		}
+	}
+}
+
+func TestReportPayAndHiddenContact(t *testing.T) {
+	const source = "Курьер на доставку. График гибкий. Оплата 5 000 рублей в день, пишите в ЛС"
+	const ad = "Подработка за 5000 рублей в день, пишите в ЛС"
+	const header = "/report Это спам: "
+	const old = "https://example.com/old"
+	for _, target := range []string{old, "https://example.com/new"} {
+		msg := header + ad + ". Удалите его!"
+		src := reportOrigin{Text: source, Entities: []messageEntity{{Type: "text_link", Offset: unitsLen(source) - 2, Length: 2, URL: old}}}
+		text, links, _ := authoredContent(msg, src, []messageEntity{{Type: "text_link", Offset: unitsLen(header+ad) - 2, Length: 2, URL: target}})
+		if target == old && (text != "" || len(links) != 0) || target != old && (!strings.Contains(text, ad) || len(links) != 1 || links[0].URL != target) {
+			t.Errorf("wrong contact ownership for %q: %q %+v", target, text, links)
+		}
+	}
+}
