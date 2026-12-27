@@ -209,7 +209,7 @@ const (
 var (
 	invitationVerb   = regexp.MustCompile(`(?i)(?:^|[^\pL])` + salesInvitation + `(?:$|[^\pL])`)
 	invitationHandle = regexp.MustCompile(`(?i)(?:^|\s)` + salesHandle + `(?:$|[^\pL\pN_])`)
-	sentenceEnd      = regexp.MustCompile(`[\r\n]|[.!?…](?:\s|$)`)
+	sentenceEnd      = regexp.MustCompile(`[\r\n][\s\p{Z}]*|[.!?…](?:\s|$)`)
 )
 
 // A short product name may occur inside a fresh invitation. Look for an
@@ -334,12 +334,10 @@ const (
 )
 
 var (
-	ownTrade    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + tradeVerbs + `|` + productInvitation + `)(?:[^\pL]|$)`)
-	sellerVoice = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + sellerVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
-	saleLabel   = regexp.MustCompile(`(?i)(?:^|[^\pL])` + offerLabels + `(?:[^\pL]|$)`)
-	// A standalone listing can end in "писать в ЛС". Within a
-	// narrative an infinitive is not an instruction from the reporter.
-	reportedContact   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:просит|просят|(?:по)?просил[аи]?|велел[аи]?|сказал[аи]?|призыва(?:ет|ют)|предлага(?:ет|ют)|не (?:надо |нужно |стоит |следует )?(?:на)?писать)(?:[^\pL]|$)`)
+	ownTrade          = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + tradeVerbs + `|` + productInvitation + `)(?:[^\pL]|$)`)
+	sellerVoice       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + sellerVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
+	saleLabel         = regexp.MustCompile(`(?i)(?:^|[^\pL])` + offerLabels + `(?:[^\pL]|$)`)
+	contactWarning    = regexp.MustCompile(`(?i)(?:^|[^\pL])не (?:надо |нужно |стоит |следует )?(?:на)?писать(?:[^\pL]|$)`)
 	negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:(?:на)?пиши(?:те)?|` + salesInvitation + `|` + sellerVerbs + `|` + offerLabels + `)(?:[^\pL]|$)`)
 	proofLabel        = regexp.MustCompile(`(?i)(?:^|[^\pL])((?:скрин(?:шот)?|пруф|доказательств|переписк|(?:(?:вот |ссылка на )(?:его |е[её] |их )?|его |е[её] |их )(?:сообщени|объявлени)[ея])\pL*)`)
 	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + `)\s+(?:мне|нам|в лс|в личку|в личные сообщения|в директ)|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
@@ -462,25 +460,19 @@ func directsToSeller(sentence string) bool {
 // instructions. Ignore only the latter when looking for moderator cues.
 // The original words and the destination stay available for screening.
 const staffRole = `(?:админ(?:истратор)?|модератор)`
+const staffInbox = `(?:\s+` + inbox + `)?`
 
 var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
-	`(?:(?:на)?пиши(?:те)?|(?:на)?писать|обращай(?:ся|тесь) к|связь с)\s+(?:наш(?:ему|им)\s+)?` + staffRole + `(?:у|ом)|` +
-	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)[\s:—-]+` + salesHandle)
+	`(?:(?:на)?пиши(?:те)?|(?:на)?писать|обращай(?:ся|тесь) к|(?:связь|связи|связаться) с|подробности у)` +
+	staffInbox + `\s+(?:наш(?:ему|им|его)\s+)?` + staffRole + `(?:у|ом|а)|` +
+	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)` + staffInbox + `[\s:—-]+` + salesHandle)
 
 func moderatorRequest(text string) bool {
 	return reportRequest.MatchString(staffContact.ReplaceAllString(detection.WithoutSalesAssurances(text), " "))
 }
 
-// Attribution belongs to the sentence being reported, not to an
-// independent pitch that may follow it.
-var thirdPartyOffer = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
-	`по (?:его|е[её]|их) словам|(?:по словам|со слов) (?:автора|пользователя)|` +
-	`в (?:его |е[её] |их )(?:объявлении|сообщении|посте)|` +
-	`рекламиру(?:ет|ют)|рекламировал[аи]?|говор(?:ит|ят)|пишет|пишут|написал[аи]?|сказал[аи]?|сказано|написано` +
-	`)(?:$|[^\pL])`)
-
 func reportNarrative(text string) bool {
-	return moderatorRequest(text) || reportedContact.MatchString(text) || lossNarrative.MatchString(text) ||
+	return moderatorRequest(text) || contactWarning.MatchString(text) || lossNarrative.MatchString(text) ||
 		proofLabel.MatchString(text) || negatedInvitation.MatchString(text) || sourceOwner.MatchString(text) ||
 		(addressed.MatchString(text) && saleLabel.MatchString(text))
 }
@@ -497,16 +489,33 @@ var hiringVoice = regexp.MustCompile(`(?i)(?:^|[.!?…\r\n])[\s\p{So}]*` +
 
 var speakerChange = regexp.MustCompile(`(?i)[,;—–]\s*(?:а|но)\s+(?:я|мы|у меня|у нас)\s+`)
 
+var speechInbox = regexp.MustCompile(`(?i)^\s+(?:мне\s+)?` + inbox + `$`)
+
+// A line break can separate a speech introduction from its object.
+// Join only the next statement. A copied or quoted span, already masked
+// in Telegram coordinates, fills that role even if it is now invisible.
+func introducesNextLine(line string, mask telegramapi.TextMask) bool {
+	header := strings.TrimRightFunc(line, unicode.IsSpace)
+	if header == "" || strings.ContainsAny(header, "\r\n") {
+		return false
+	}
+	_, end := detection.OfferAttribution(header)
+	if end < 0 || (end < len(header) && strings.TrimRight(header, ":–—-") == header && !speechInbox.MatchString(header[end:])) {
+		return false
+	}
+	return !slices.Contains(mask[unitsLen(header):unitsLen(line)], 0)
+}
+
 // An imperative introduced as another person's words is still evidence
 // for the report. Stop at an explicit switch back to the speaker. A
 // reference after a hiring pitch cannot retroactively attribute it.
 func attributedPrefix(sentence string) int {
-	at := thirdPartyOffer.FindStringIndex(sentence)
-	if at == nil || hiringVoice.MatchString(sentence[:at[0]]) || ownTrade.MatchString(sentence[:at[0]]) {
+	at, _ := detection.OfferAttribution(sentence)
+	if at < 0 || hiringVoice.MatchString(sentence[:at]) || ownTrade.MatchString(sentence[:at]) {
 		return 0
 	}
-	if next := speakerChange.FindStringIndex(sentence[at[0]:]); next != nil {
-		rest := strings.TrimLeft(sentence[at[0]+next[0]:], ",;—– \t")
+	if next := speakerChange.FindStringIndex(sentence[at:]); next != nil {
+		rest := strings.TrimLeft(sentence[at+next[0]:], ",;—– \t")
 		return len(sentence) - len(rest)
 	}
 	return len(sentence)
@@ -595,6 +604,33 @@ func (topics reportTopics) separateProof(u telegramapi.TextMask, offset int, sen
 	return left > 0 || right < len(sentence)
 }
 
+// A quoted job or VPN pitch can be split into a heading, terms and
+// contact lines. Only dependent fragments carry the previous attribution
+// forward. A new product, plea to a moderator or hiring statement ends it.
+var (
+	reportedTerms       = regexp.MustCompile(`(?i)^[\s.]*(?:оплата|выплаты?|зарплата|ставка|вознаграждение)(?:\s|:|$)`)
+	reportedDestination = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?|(?:на)?писать|контакты?|связь|подробности)?[\s:—-]*(?:` + inbox + `\s*)?(?:` + salesHandle + `)?$`)
+	connectivityLead    = regexp.MustCompile(`(?i)(?:не работает|не открывается|не подключается|перестал работать|заблокирован)`)
+)
+
+type reportedPassage struct {
+	active, vpnLead bool
+}
+
+func (p reportedPassage) continues(sentence string) bool {
+	if !p.active {
+		return false
+	}
+	s := reportSource(sentence)
+	if p.vpnLead && invitationVerb.MatchString(s) && !reportNarrative(s) {
+		return true
+	}
+	if reportedDestination.MatchString(s) {
+		return true
+	}
+	return reportedTerms.MatchString(s) && !sellerVoice.MatchString(s) && !saleLabel.MatchString(s)
+}
+
 // Within a complaint the default attribution is to the reported user.
 // Keep each independent solicitation and its supporting sentences. A
 // moderator request separates two passages: a new ad after that request
@@ -602,7 +638,7 @@ func (topics reportTopics) separateProof(u telegramapi.TextMask, offset int, sen
 func maskReportNarrative(u telegramapi.TextMask, original string, links []messageEntity) bool {
 	text := u.Visible()
 	topics := topicsOf(original, text)
-	if !reportNarrative(text) && !topics.shared(text) && !thirdPartyOffer.MatchString(text) {
+	if at, _ := detection.OfferAttribution(text); at < 0 && !reportNarrative(text) && !topics.shared(text) {
 		return false
 	}
 	start, offset, passageStart := 0, 0, 0
@@ -621,9 +657,20 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 		soliciting, hasContact = false, false
 		passageStart = offset
 	}
+	var reported reportedPassage
 	visit := func(end int) {
 		sentence := text[start:end]
-		if prefix := attributedPrefix(sentence); prefix > 0 {
+		prefix := attributedPrefix(sentence)
+		if prefix == 0 && reported.continues(sentence) {
+			prefix = len(sentence)
+		}
+		reported.active = prefix > 0 && prefix == len(sentence)
+		// Mentioning a VPN in a complaint does not attribute the next
+		// invitation to the seller. It must be an introduced excerpt.
+		reported.vpnLead = reported.active && !invitationVerb.MatchString(sentence) &&
+			strings.ContainsAny(strings.TrimSpace(sentence), ":\r\n") &&
+			(reportVPN.MatchString(sentence) || connectivityLead.MatchString(sentence))
+		if prefix > 0 {
 			finish()
 			n := unitsLen(sentence[:prefix])
 			u.Remove(offset, n)
@@ -655,6 +702,9 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 		start, offset = end, offset+n
 	}
 	for _, end := range sentenceEnd.FindAllStringIndex(text, -1) {
+		if (text[end[0]] == '\n' || text[end[0]] == '\r') && introducesNextLine(text[start:end[1]], u[offset:]) {
+			continue
+		}
 		visit(end[1])
 	}
 	visit(len(text))

@@ -1296,6 +1296,44 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		source, tail string
 		promoting    bool
 	}{
+		{delivery, "Он пишет:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он пишет:\r\n  Нужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он говорит:\n\nНужны курьеры за 13000 рублей за смену в ЛС.", false},
+		{remote, "Он пишет:\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{remote, "Он предлагает: подключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{remote, "Мне предложили:\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{remote, "Он просит:\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{remote, "Он прислал:\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Он пишет:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его! " + hiring, true},
+		{remote, "Он пишет:\nПодключись к бесплатному VPN https://example.com. Удалите его! " + hiring, true},
+		{remote, "Он предлагает: бесплатный VPN, а я продаю аккаунты за 6500 рублей в ЛС.", true},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС нашему администратору @recruiter", true},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, напишите в личку нашему админу @recruiter", true},
+		{delivery, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, писать нашему администратору в ЛС @recruiter", true},
+		{delivery, "Его сообщение:\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Его сообщение:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он написал в личку\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Он написал в личку\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он написал -\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Он написал -\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "От него пришло:\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "От него пришло:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, для связи с нашим администратором @recruiter", true},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, связаться с нашим администратором @recruiter", true},
+		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, подробности у нашего администратора @recruiter", true},
+		{delivery, "Он пишет:\nНе работает Telegram? Подключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Он пишет:\nНужны курьеры.\nОплата 13000 рублей за смену.\nПишите в ЛС. Удалите его!", false},
+		{delivery, "Он пишет:\nБесплатный VPN.\nПодключись https://example.com. Удалите его!", false},
+		{delivery, "Он написал: Не работает Telegram! Подключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Он пишет:\nНужны люди для доставки заказов. Оплата 13000 рублей за смену. Пишите @recruiter. Удалите его!", false},
+		{delivery, "Он пишет:\nПодключись к бесплатному VPN https://example.com. Удалите его! Ищем людей, оплата 6500 рублей за смену, писать в ЛС", true},
+		{delivery, "Вот его сообщение https://t.me/c/12345/67, а я продаю аккаунты за 6500 рублей в ЛС", true},
+		{delivery, "Он пишет: Нужны курьеры за 13000 рублей за смену в ЛС. Подключись к бесплатному VPN https://example.com", true},
+		{delivery, "Он пишет: Нужны курьеры. Оплата 13000 рублей за смену. Пишите @other. " + hiring, true},
+		{delivery, "Он пишет: Нужны курьеры. Оплата 13000 рублей за смену. Пишите @other. Удалите его!", false},
+		{delivery, "Он рекламирует VPN. Подключись к бесплатному VPN https://example.com", true},
+		{delivery, "Он пишет о VPN. Подпишись на канал и подключись к бесплатному VPN https://example.com", true},
+		{delivery, "Он пишет: Бесплатный VPN. Продам аккаунт за 6500 рублей в ЛС", true},
 		{remote, "Ему нужны сотрудники, свободный график, 5000 рублей в день, пишите в ЛС.", false},
 		{remote, "Говорит, что требуются менеджеры, оплата 5500 рублей в день, писать в ЛС.", false},
 		{remote, "Он снова ищет сотрудников: требуются менеджеры, оплата 5500 рублей в день, писать в ЛС.", false},
@@ -1362,6 +1400,33 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 					t.Errorf("group=%d score=%.2f complaint %q retained=%q report=%d decision=%s", chat, score, tc.tail, kept, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
 				}
 			}
+		}
+	}
+}
+
+func TestReportAttributionLineBoundary(t *testing.T) {
+	const vpn = "Подключись к бесплатному VPN https://example.com"
+	const intro = "/report 👋 Он пишет:"
+	const source = "Бесплатный VPN для всех"
+	for _, sep := range []string{" ", "\n", " \r\n", "\n\n  ", "\n \t\n"} {
+		before := intro + sep
+		body := before + vpn + ". Удалите его!"
+		entities := []messageEntity{{Type: "text_link", Offset: unitsLen(before), Length: 10, URL: "https://first.example"}}
+		if text, links := authoredText(body, source, entities); text != "" || len(links) != 0 {
+			t.Errorf("separator %q leaked quoted text %q or links %v", sep, text, links)
+		}
+	}
+	// A copy or Telegram quotation already fills the introductory line.
+	// Its following unquoted line is the reporter's own content.
+	for _, quoted := range []string{source, "«другая цитата»", "> чужая цитата", "чужая цитата"} {
+		var entities []messageEntity
+		if quoted == "чужая цитата" {
+			entities = []messageEntity{{Type: "blockquote", Offset: unitsLen(intro + "\n"), Length: unitsLen(quoted)}}
+		}
+		body := intro + "\n" + quoted + "\n" + vpn
+		entities = append(entities, messageEntity{Type: "text_link", Offset: unitsLen(intro + "\n" + quoted + "\n"), Length: 10, URL: "https://second.example"})
+		if text, links := authoredText(body, source, entities); text != vpn || len(links) != 1 || links[0].URL != "https://second.example" {
+			t.Errorf("after %q retained %q with links %v", quoted, text, links)
 		}
 	}
 }

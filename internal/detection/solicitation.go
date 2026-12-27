@@ -46,7 +46,7 @@ func SplitLeadingQuote(raw string) (body, rest string, ok bool) {
 
 // A quoted price, call to action or pitch can be the subject of a
 // question. Quoting only a brand in an otherwise explicit ad is different.
-func questionsQuotedPitch(raw string) bool {
+func containsQuotedPitch(raw string) bool {
 	for {
 		i := strings.IndexAny(raw, "«“„‘\"'")
 		if i < 0 {
@@ -75,6 +75,24 @@ func WithoutSalesAssurances(raw string) string {
 		return raw
 	}
 	return scamDenial.ReplaceAllString(raw, "$1 $2")
+}
+
+var thirdPartyOffer = regexp.MustCompile(`(?i)(?:^|[^\pL])(` +
+	`по (?:его|е[её]|их) словам|(?:по словам|со слов) (?:автора|пользователя)|` +
+	`(?:в )?(?:его|е[её]|их) (?:объявлени[еи]|сообщени[еи]|посте?)|от (?:него|не[её]|них) пришл[оаи]|` +
+	`просит|просят|(?:по)?просил[аи]?|велел[аи]?|призыва(?:ет|ют)|предлага(?:ет|ют)|предложил[аи]?|` +
+	`(?:при|пере)?слал[аи]?|присыла(?:ет|ют)|отправил[аи]?|скинул[аи]?|` +
+	`рекламиру(?:ет|ют)|рекламировал[аи]?|говор(?:ит|ят)|пишет|пишут|написал[аи]?|сказал[аи]?|сказано|написано` +
+	`)(?:$|[^\pL])`)
+
+// OfferAttribution returns the byte range of the first third-party speech
+// marker, or (-1, -1) when absent. Callers decide where the passage ends.
+func OfferAttribution(text string) (int, int) {
+	match := thirdPartyOffer.FindStringSubmatchIndex(text)
+	if match == nil {
+		return -1, -1
+	}
+	return match[2], match[3]
 }
 
 // Only associate a reporting verb with its own clause. Punctuation in
@@ -133,7 +151,7 @@ func IsAdDiscussion(m MessageContent) bool {
 		(containsOfferToken(text, "как", "где", "можно", "ли", "подскажите", "помогите", "получается", "почему") || strings.Contains(raw, "?")) {
 		return true
 	}
-	if strings.Contains(raw, "?") && questionsQuotedPitch(raw) {
+	if strings.Contains(raw, "?") && containsQuotedPitch(raw) {
 		return true
 	}
 	if IsPromotionWarning(raw) || compactOfferDiscussion(text) || negatesOffer(raw, text) ||
@@ -164,7 +182,7 @@ func IsAdDiscussion(m MessageContent) bool {
 		}
 		// A pitch may precede or follow a support question. Check all
 		// non-question sentences, after excluding warnings and quotations.
-		if strings.Contains(raw, "?") && hasVPNInvitationSentence(raw) {
+		if hasVPNInvitationSentence(raw) && !containsQuotedPitch(raw) {
 			return false
 		}
 		if strings.Contains(raw, "?") && !explicitVPNPitch(text) &&
@@ -187,7 +205,13 @@ var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 func hasVPNInvitationSentence(raw string) bool {
 	start := 0
 	for _, end := range invitationEnd.FindAllStringIndex(raw, -1) {
-		if raw[end[0]] != '?' && vpnInvitationSentence(raw[start:end[0]]) {
+		clause := raw[start:end[0]]
+		// Keep an introduction with the invitation on the next line.
+		// A completed testimonial cannot attribute a later sentence.
+		if strings.ContainsAny(raw[end[0]:end[1]], "\r\n") && strings.HasSuffix(strings.TrimSpace(clause), ":") {
+			continue
+		}
+		if raw[end[0]] != '?' && vpnInvitationSentence(clause) {
 			return true
 		}
 		start = end[1]
@@ -196,6 +220,9 @@ func hasVPNInvitationSentence(raw string) bool {
 }
 
 func vpnInvitationSentence(value string) bool {
+	if at, _ := OfferAttribution(value); at >= 0 {
+		value = value[:at]
+	}
 	text := normalize(value)
 	return vpnSpelling.MatchString(text) && vpnInvitation(text) &&
 		!containsOfferToken(text, "как", "почему", "где", "ли")

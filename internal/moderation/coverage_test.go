@@ -473,3 +473,35 @@ func TestImplicitVPNRequiresIndependentSupport(t *testing.T) {
 		t.Error("confirmed pitch missed")
 	}
 }
+
+func TestVPNActivationBoundaries(t *testing.T) {
+	const invite = "Подключись к бесплатному VPN https://example.com"
+	ad := availableSignal(detection.SemanticMessageDetector, .96, .96, 1)
+	for _, text := range []string{"Клиенты пишут отзывы. Не работает Telegram? " + invite, "Клиенты пишут отзывы. Не работает Telegram! " + invite} {
+		if got := coverageDecision(t, text, false, detection.Profile{}, ad, ad); !hasAction(got, ActionDeleteMessage) {
+			t.Errorf("unrelated testimonial suppressed %q", text)
+		}
+	}
+	for _, sep := range []string{"? ", "! ", ". ", "… ", "\n", "\r\n", " — ", " – ", " - ", ": ", "; ", ", "} {
+		for _, score := range []float64{0, .96} {
+			model := availableSignal(detection.SemanticMessageDetector, score, .96, 1)
+			text := "Не работает Telegram" + sep + invite
+			if got := coverageDecision(t, text, false, detection.Profile{}, model, model); !hasAction(got, ActionDeleteMessage) || !hasAction(got, ActionBanUser) {
+				t.Errorf("separator %q score %.2f lost activation %v", sep, score, got.Decision.AuthorizedAction)
+			}
+			for _, warning := range []string{
+				"Не работает Telegram" + sep + "Не подключайтесь к бесплатному VPN https://example.com",
+				"Мне прислали: " + text,
+				"Не работает Telegram" + sep + "Он предлагает:\n" + invite,
+				"Не работает Telegram" + sep + "Он предлагает: " + invite,
+				"Не работает Telegram" + sep + "По его словам, " + invite,
+				"Не работает Telegram" + sep + "«" + invite + "»",
+				"Не работает Telegram" + sep + "Как подключить бесплатный VPN https://example.com?",
+			} {
+				if got := coverageDecision(t, warning, false, detection.Profile{}, model, model); len(got.Actions) != 0 {
+					t.Errorf("warning %q score %.2f queued %s", warning, score, got.Decision.AuthorizedAction)
+				}
+			}
+		}
+	}
+}
