@@ -108,9 +108,31 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		alternatives = append(alternatives, strings.Join(words, `[\s\p{Z}]+`))
 	}
 	add(original)
-	for _, part := range sentenceEnd.Split(raw, -1) {
-		add(part)
+	// Keep an invitation and the destination on its next line together.
+	// Matching the invitation first would strip the pitch from a new URL.
+	var previous string
+	pos := 0
+	visit := func(end int) {
+		part := strings.TrimSpace(raw[pos:end])
+		pos = end
+		if part == "" {
+			return
+		}
+		dest := reportSource(part)
+		if previous != "" && len(strings.Fields(dest)) == 1 &&
+			(messageURLPattern.MatchString(dest) || invitationHandle.MatchString(dest)) {
+			add(previous + " " + dest)
+			add(reportSource(previous) + " " + dest)
+			return
+		}
+		add(previous)
+		previous = part
 	}
+	for _, end := range sentenceEnd.FindAllStringIndex(raw, -1) {
+		visit(end[1])
+	}
+	visit(len(raw))
+	add(previous)
 	pattern, err := regexp.Compile(`(?i)` + strings.Join(alternatives, "|"))
 	if err != nil {
 		return false
@@ -190,18 +212,29 @@ var (
 
 // A short product name may occur inside a fresh invitation. Look for an
 // authored activation verb plus a destination within the same sentence.
-// If the verb itself was copied, require a new URL directly after it.
+// If the verb itself was copied, require a new destination directly after it.
 func extendsInvitation(before, source, after string) bool {
 	before = before[strings.LastIndexAny(before, "!?…\r\n.")+1:]
+	// Check an immediate continuation before cutting at sentence or
+	// line boundaries. Identical destinations matched as a whole above.
+	if invitationVerb.MatchString(source) {
+		next := strings.TrimLeft(after, " ,:;–—-!?.…\t\r\n")
+		if url := messageURLPattern.FindStringIndex(next); url != nil && url[0] == 0 {
+			return true
+		}
+		// A handle on its own line can replace a URL. An address in
+		// "@admin забаньте его" is part of the moderator request.
+		if end := sentenceEnd.FindStringIndex(next); end != nil {
+			next = next[:end[0]]
+		}
+		if handle := invitationHandle.FindString(next); handle != "" && handle == reportSource(next) {
+			return true
+		}
+	}
 	if end := sentenceEnd.FindStringIndex(after); end != nil {
 		after = after[:end[0]]
 	}
 	after = strings.TrimLeft(after, " ,:;–—-\t")
-	if invitationVerb.MatchString(source) {
-		if url := messageURLPattern.FindStringIndex(after); url != nil && url[0] == 0 {
-			return true
-		}
-	}
 	return (invitationVerb.MatchString(before) || invitationVerb.MatchString(after)) &&
 		(messageURLPattern.MatchString(after) || invitationHandle.MatchString(after))
 }
@@ -299,12 +332,15 @@ const (
 )
 
 var (
-	ownTrade          = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + tradeVerbs + `|` + productInvitation + `)(?:[^\pL]|$)`)
-	sellerVoice       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + sellerVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
-	saleLabel         = regexp.MustCompile(`(?i)(?:^|[^\pL])` + offerLabels + `(?:[^\pL]|$)`)
+	ownTrade    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + tradeVerbs + `|` + productInvitation + `)(?:[^\pL]|$)`)
+	sellerVoice = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + sellerVerbs + `|` + salesInvitation + `)(?:[^\pL]|$)`)
+	saleLabel   = regexp.MustCompile(`(?i)(?:^|[^\pL])` + offerLabels + `(?:[^\pL]|$)`)
+	// A standalone listing can end in "писать в ЛС". Within a
+	// narrative an infinitive is not an instruction from the reporter.
+	reportedContact   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:просит|просят|(?:по)?просил[аи]?|велел[аи]?|сказал[аи]?|призыва(?:ет|ют)|предлага(?:ет|ют)|не (?:надо |нужно |стоит |следует )?(?:на)?писать)(?:[^\pL]|$)`)
 	negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:(?:на)?пиши(?:те)?|` + salesInvitation + `|` + sellerVerbs + `|` + offerLabels + `)(?:[^\pL]|$)`)
-	proofLabel        = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:скрин(?:шот)?|пруф|доказательств|переписк)\pL*(?:[^\pL]|$)`)
-	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:(?:на)?пи(?:сать|ши(?:те)?)|` + contactInvitation + ` (?:в лс|в личку))|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
+	proofLabel        = regexp.MustCompile(`(?i)(?:^|[^\pL])((?:скрин(?:шот)?|пруф|доказательств|переписк)\pL*)`)
+	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + ` (?:в лс|в личку))|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
 	sellerContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + `(?: с)?|контакты|заявки|подробности|связь)[\s:—-]+` + salesHandle + `(?:[^\pL\pN_]|$)`)
 	addressed         = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
 	sourceOwner       = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:него|не[её]|них)(?:[^\pL]|$)`)
@@ -319,7 +355,7 @@ var (
 // handle or "в ЛС" anywhere in a description does not establish a sale.
 var (
 	jobListing = regexp.MustCompile(`(?i)^(?:(?:быстрая|легкая|лёгкая|разовая) )?(?:подработка|работа|работ[её]нка) (?:от )?` +
-		salesPrice + `(?: (?:в день|за смену|в сутки|за час|за вечер))?(?:[, ]+` + salesContact + `)?$`)
+		salesPrice + `(?: (?:в день|за смену|в сутки|за час|за вечер))?(?:[, ]+(?:(?:на)?писать )?` + salesContact + `)?$`)
 	productListing = regexp.MustCompile(`(?i)^(?:продажа|распродажа) [\pL\pN_-]+(?: ` + salesPrice + `)? (?:` +
 		salesHandle + `|(?:https?://|t\.me/)\S+)$`)
 )
@@ -343,7 +379,7 @@ func sameReportSubject(text, original string) bool {
 }
 
 func reportNarrative(text string) bool {
-	return reportRequest.MatchString(text) || lossNarrative.MatchString(text) ||
+	return reportRequest.MatchString(text) || reportedContact.MatchString(text) || lossNarrative.MatchString(text) ||
 		proofLabel.MatchString(text) || negatedInvitation.MatchString(text) || sourceOwner.MatchString(text) ||
 		(addressed.MatchString(text) && saleLabel.MatchString(text))
 }
@@ -381,16 +417,23 @@ func independentOffer(passage string, hasLink bool) bool {
 // Evidence sharing can itself have a contact instruction. Only separate
 // it from a neighbouring clause if that clause contains a complete offer
 // in the author's own voice. Keep all offsets in Telegram coordinates.
-var proofSeparator = regexp.MustCompile(`[,;:—–]\s+`)
+var proofSeparator = regexp.MustCompile(`[,;—–]\s*|:\s+`)
 
 func separateProof(u telegramapi.TextMask, offset int, sentence string) bool {
-	proof := proofLabel.FindStringIndex(sentence)
+	// Only the word belongs to the proof marker. Punctuation next to
+	// either edge may delimit an independent invitation.
+	proof := proofLabel.FindStringSubmatchIndex(sentence)
 	if proof == nil {
 		return false
 	}
 	offer := func(s string) bool {
-		if reportNarrative(s) || !sellerVoice.MatchString(s) {
+		if reportNarrative(s) {
 			return false
+		}
+		// "Обращайтесь ко мне, скрины дам" invites evidence requests.
+		// A contact phrase cannot by itself turn a description into a sale.
+		if !ownTrade.MatchString(s) {
+			return independentOffer(s, false)
 		}
 		signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: s})
 		return signalScore(signal) >= .9 && signal.EvidenceCoverage >= .5
@@ -399,10 +442,10 @@ func separateProof(u telegramapi.TextMask, offset int, sentence string) bool {
 	// product, payment and invitation stay together.
 	left, right := 0, len(sentence)
 	for _, cut := range proofSeparator.FindAllStringIndex(sentence, -1) {
-		if cut[1] <= proof[0] {
+		if cut[1] <= proof[2] {
 			left = cut[0]
 		}
-		if cut[0] >= proof[1] {
+		if cut[0] >= proof[3] {
 			right = cut[1]
 			break
 		}

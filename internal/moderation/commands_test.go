@@ -725,7 +725,19 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 		{"trade evidence reply", "/report Продажа аккаунтов в группе, @admin. Напишите мне в ЛС, покажу переписку!", "[]", false, true, false},
 		{"loss report back", "/report У него в ЛС подработка за 5000 рублей. Напишите в ЛС, расскажу.", "[]", false, true, false},
 		{"loss contact purposes", "/report У него в ЛС подработка за 5000 рублей, обращайтесь ко мне за деталями. Он выманил деньги. Удалите его!", "[]", false, true, false},
+		{"trade evidence after contact", "/report Продажа аккаунтов за 5000 рублей в ЛС, обращайтесь ко мне, скрины дам. Удалите его!", "[]", false, true, false},
+		{"trade evidence before contact", "/report Вот скриншот, продажа аккаунтов за 5000 рублей в ЛС, свяжитесь со мной. Удалите его!", "[]", false, true, false},
 		{"trade report details", "/report Там продажа аккаунтов за 5000 рублей в ЛС, свяжитесь со мной, расскажу. Удалите его!", "[]", false, true, false},
+		{"loss reported contact", "/report Подработка за 5000 рублей, он просит писать в ЛС. Удалите его!", "[]", false, true, false},
+		{"trade reported contact", "/report Продажа аккаунтов за 5000 рублей, просит писать в личку. Удалите его!", "[]", false, true, false},
+		{"loss reported contact foreign", "/report@AnotherBot Подработка за 5000 рублей, он просит писать в ЛС. Удалите его!", "[]", false, false, false},
+		{"loss contact warning", "/report Подработка за 5000 рублей, не писать в ЛС. Удалите его!", "[]", false, true, false},
+		{"loss quoted speech", "/report Подработка за 5000 рублей, просит: писать в ЛС. Удалите его!", "[]", false, true, false},
+		{"loss past speech", "/report Подработка за 5000 рублей, попросила написать в ЛС. Удалите его!", "[]", false, true, false},
+		{"loss contact then ad", "/report Подработка за 5000 рублей, он просит писать в ЛС. Удалите его! " + ad, "[]", false, false, true},
+		{"trade complaint instruction", "/report Продажа аккаунтов за 5000 рублей, он просит написать @fraud. Удалите его!", "[]", false, true, false},
+		{"trade contact warning", "/report Продажа аккаунтов за 5000 рублей, не надо писать в личку!", "[]", false, true, false},
+		{"trade contact third person", "/report Продажа аккаунтов за 5000 рублей, велел писать в личку", "[]", false, true, false},
 		{"loss sharing", "/report У него в ЛС подработка за 5000 рублей, обращайтесь ко мне за скринами. Он выманил деньги. Удалите его!", "[]", false, true, false},
 		{"loss reach out", "/report У него в ЛС подработка за 5000 рублей, свяжитесь со мной за перепиской. Удалите его!", "[]", false, true, false},
 		{"trade sharing", "/report Продажа аккаунтов в группе, @admin, обращайтесь ко мне за скринами. Удалите его!", "[]", false, true, false},
@@ -880,6 +892,36 @@ func TestReportSentenceDestinations(t *testing.T) {
 			if report != (suffix == "") || (report && (got.HasLink || strings.TrimSpace(got.Text) != "")) ||
 				(!report && (!strings.Contains(got.Text, source+suffix) || !got.HasLink)) {
 				t.Errorf("source %q suffix %q report=%t retained %q", original, suffix, report, got.Text)
+			}
+		}
+	}
+}
+
+func TestReportAdjacentDestination(t *testing.T) {
+	const pitch = "Бесплатный VPN, подключайся"
+	const site = "https://example.com"
+	for _, sep := range []string{"\n", "\r\n", "\n\n  ", "!\n", ":\n", " "} {
+		for _, intro := range []string{"", "Всем привет!\n"} {
+			original := intro + pitch + sep + site
+			for _, link := range []string{site, site + "/deal", site + "?ref=test", "https://offer.example.net"} {
+				body := "/report Это спам: " + pitch + sep + link + ". Удалите его!"
+				text, _ := authoredText(body, original, nil)
+				if (link == site && text != "") || (link != site && (!strings.Contains(text, pitch) || !strings.Contains(text, link))) {
+					t.Errorf("original=%q link=%q got %q", original, link, text)
+				}
+			}
+		}
+	}
+}
+
+func TestReportAdjacentContact(t *testing.T) {
+	const pitch = "Бесплатный VPN, подключайся"
+	for _, dest := range []string{"@vpn_test", "https://example.com"} {
+		original := "Всем привет!\n" + pitch + "\n" + dest
+		for _, target := range []string{dest, "@another_vpn", "https://example.com/offer"} {
+			text, _ := authoredText("/report Это спам: "+pitch+"\n"+target+". Удалите его!", original, nil)
+			if (target == dest && text != "") || (target != dest && (!strings.Contains(text, target) || !strings.Contains(text, pitch))) {
+				t.Errorf("from %s to %s retained %q", dest, target, text)
 			}
 		}
 	}
@@ -1043,6 +1085,15 @@ func TestIndependentPromotionAfterShortCopy(t *testing.T) {
 		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день https://example.com"},
 		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, писать в ЛС"},
 		{"Привет", "Удалите его! Быстрый VPN, работают все соцсети https://example.com"},
+		{"Привет", "Вот скриншот, а я продаю аккаунты за 6500 рублей в ЛС"},
+		{"Привет", "Вот скриншот, подключись к бесплатному VPN https://example.com"},
+		{"Привет", "Вот скриншот,подключись к бесплатному VPN https://example.com"},
+		{"Привет", "Скриншот: подключись к бесплатному VPN https://example.com"},
+		{"Привет", "Прилагаю доказательства; подключись к бесплатному VPN https://example.com"},
+		{"Привет", "Подключись к бесплатному VPN https://example.com, скриншот"},
+		{"Привет", "Подключись к бесплатному VPN https://example.com — скриншот"},
+		{"Привет", "Приложу скрины, ищем сотрудников, удаленная работа, 5000 рублей в день, писать в ЛС"},
+		{"Привет", "Удалите его! Подработка от 6500 рублей в день писать в ЛС"},
 		{"Привет", "Все скрины у меня, а я продаю аккаунты за 6500 рублей в ЛС"},
 		{"Привет", "Скриншот прилагаю; Подключись к бесплатному VPN https://example.com"},
 		{"Привет", "Скриншот прилагаю, подключись к бесплатному VPN https://example.com"},
