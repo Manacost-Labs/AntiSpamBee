@@ -1296,6 +1296,25 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		source, tail string
 		promoting    bool
 	}{
+		{"Привет", "Он пишет: Бесплатный VPN. Я продаю аккаунты за 6500 рублей, переходи на https://vpn.example.com", true},
+		{"Привет", "Он пишет: Бесплатный VPN. Я продаю аккаунты за 6500 рублей, подключись к VPN https://example.com", true},
+		{"Привет", "Он пишет: Бесплатный VPN. Подключись к моему бесплатному VPN https://example.com", true},
+		{"Привет", "Он пишет: Бесплатный VPN. У нас бесплатный VPN, подключайся https://example.com", true},
+		{"Всем привет!\n" + delivery, delivery + ". Удалите его!", false},
+		{"Всем привет!\n" + delivery, "Нужны люди для доставки заказов. Оплата 13 000 рублей за смену\nПишите в ЛС. Удалите его!", false},
+		{remote, "Удалите его! " + remote + " нашему администратору @recruiter", true},
+		{delivery, "Удалите его! " + delivery + " нашему администратору @recruiter", true},
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "Удалите его! " + remote + " нашему администратору @recruiter", true},
+		{delivery, "Он пишет:\nНе работает Telegram?\n\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Он пишет:\r\nНе работает Telegram?\r\nПодключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, "Он пишет: Бесплатный VPN.\n \t\nПодключись https://example.com. Удалите его!", false},
+		{delivery, "Он пишет:\nНужны курьеры.\r\n\r\nОплата 13000 рублей за смену.\n\nПишите @recruiter. Удалите его!", false},
+		{"Привет", "Он пишет: Бесплатный VPN. Я продаю аккаунты за 6500 рублей, закажи на https://example.com", true},
+		{"Привет", "Он пишет: Бесплатный VPN. Подпишись на мой канал с вакансиями https://example.com", true},
+		{delivery, "Он пишет: Бесплатный VPN. Подключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{"Продам аккаунт за 7000 рублей. Пишите в ЛС", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС нашему администратору @recruiter", true},
+		{delivery, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС нашему администратору @recruiter", true},
+		{delivery, "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день. Пишите в ЛС нашему администратору @recruiter", true},
 		{delivery, "Он пишет:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
 		{delivery, "Он пишет:\r\n  Нужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
 		{delivery, "Он говорит:\n\nНужны курьеры за 13000 рублей за смену в ЛС.", false},
@@ -1427,6 +1446,22 @@ func TestReportAttributionLineBoundary(t *testing.T) {
 		entities = append(entities, messageEntity{Type: "text_link", Offset: unitsLen(intro + "\n" + quoted + "\n"), Length: 10, URL: "https://second.example"})
 		if text, links := authoredText(body, source, entities); text != vpn || len(links) != 1 || links[0].URL != "https://second.example" {
 			t.Errorf("after %q retained %q with links %v", quoted, text, links)
+		}
+	}
+}
+
+func TestReportKeepsCompleteContactInstruction(t *testing.T) {
+	const contact = "Пишите в ЛС"
+	const offer = "Ищем сотрудников, удаленная работа, 5000 рублей в день"
+	for _, original := range []string{contact, "Продам аккаунт. " + contact, "Нужны курьеры.\n" + contact} {
+		for _, join := range []string{", ", ". ", "\n"} {
+			for _, target := range []string{"нашему администратору @recruiter", "@recruiter", "менеджеру @agent"} {
+				ad := offer + join + contact + " " + target
+				got, _ := authoredText("/report Удалите его! "+ad, original, nil)
+				if reportSource(got) != reportSource(ad) {
+					t.Errorf("shared contact removed from %q, got %q", ad, got)
+				}
+			}
 		}
 	}
 }

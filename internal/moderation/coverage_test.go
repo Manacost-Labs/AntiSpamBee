@@ -482,6 +482,17 @@ func TestVPNActivationBoundaries(t *testing.T) {
 			t.Errorf("unrelated testimonial suppressed %q", text)
 		}
 	}
+	for _, text := range []string{
+		"Он предлагает: Бесплатный VPN. " + invite + ". Удалите его!",
+		"Он пишет:\nНе работает Telegram?\n\n" + invite + ". Удалите его!",
+		"Он предлагает: " + invite + ". Удалите его!",
+		"Он пишет:\r\n" + invite + ". Удалите его!",
+		"По его словам, " + invite + ". Удалите его!",
+	} {
+		if got := coverageDecision(t, text, false, detection.Profile{}, ad, ad); len(got.Actions) > 0 {
+			t.Errorf("attributed VPN complaint %q queued %s", text, got.Decision.AuthorizedAction)
+		}
+	}
 	for _, sep := range []string{"? ", "! ", ". ", "… ", "\n", "\r\n", " — ", " – ", " - ", ": ", "; ", ", "} {
 		for _, score := range []float64{0, .96} {
 			model := availableSignal(detection.SemanticMessageDetector, score, .96, 1)

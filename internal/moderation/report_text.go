@@ -162,6 +162,17 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		wordCount := len(strings.Fields(source))
 		fullSource := wordCount > 2 || len(urls) > 0
 		start, length := unitsLen(before), unitsLen(fragment)
+		// A generic contact line is not a quotation when it is part
+		// of a new hiring instruction. Stripping "пишите в ЛС" would
+		// turn a recruiter into the addressee of a moderator request.
+		// Consult the still-visible text. Earlier copied sentences
+		// cannot establish that the reporter is the one hiring.
+		if reportedDestination.MatchString(source) && hiringVoice.MatchString(u[:start].Visible()) {
+			continue
+		}
+		if hiringVoice.MatchString(source) && extendsHiringContact(fragment, after) {
+			continue
+		}
 		if overlapsLink(added, start, start+length) {
 			continue
 		}
@@ -209,7 +220,7 @@ const (
 var (
 	invitationVerb   = regexp.MustCompile(`(?i)(?:^|[^\pL])` + salesInvitation + `(?:$|[^\pL])`)
 	invitationHandle = regexp.MustCompile(`(?i)(?:^|\s)` + salesHandle + `(?:$|[^\pL\pN_])`)
-	sentenceEnd      = regexp.MustCompile(`[\r\n][\s\p{Z}]*|[.!?…](?:\s|$)`)
+	sentenceEnd      = regexp.MustCompile(`[\r\n][\s\p{Z}]*|[.!?…](?:[\s\p{Z}]+|$)`)
 )
 
 // A short product name may occur inside a fresh invitation. Look for an
@@ -467,6 +478,19 @@ var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
 	staffInbox + `\s+(?:наш(?:ему|им|его)\s+)?` + staffRole + `(?:у|ом|а)|` +
 	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)` + staffInbox + `[\s:—-]+` + salesHandle)
 
+// A copied vacancy extended with a new recruiter destination must
+// stay intact, just like an invitation with a changed URL. The contact
+// must overlap or directly follow the vacancy, not a later comment.
+func extendsHiringContact(fragment, after string) bool {
+	text := fragment + after
+	for _, span := range staffContact.FindAllStringIndex(text, -1) {
+		if span[1] > len(fragment) {
+			return span[0] <= len(fragment) || reportSource(text[len(fragment):span[0]]) == ""
+		}
+	}
+	return false
+}
+
 func moderatorRequest(text string) bool {
 	return reportRequest.MatchString(staffContact.ReplaceAllString(detection.WithoutSalesAssurances(text), " "))
 }
@@ -622,7 +646,7 @@ func (p reportedPassage) continues(sentence string) bool {
 		return false
 	}
 	s := reportSource(sentence)
-	if p.vpnLead && invitationVerb.MatchString(s) && !reportNarrative(s) {
+	if p.vpnLead && detection.ContinuesVPNPitch(s) && !reportNarrative(s) {
 		return true
 	}
 	if reportedDestination.MatchString(s) {

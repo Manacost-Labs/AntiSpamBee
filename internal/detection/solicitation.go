@@ -180,6 +180,15 @@ func IsAdDiscussion(m MessageContent) bool {
 			!containsAny(text, "в лс", "в лич", "в профиле", "в био") {
 			return true
 		}
+		// In an unformatted report, a moderator request can follow
+		// several sentences of quoted speech. Consider only activations
+		// inside that passage, never a later seller's own invitation.
+		if start, end := OfferAttribution(raw); start >= 0 && !vpnInvitation(normalize(raw[:start])) {
+			if request := removalRequest.FindStringIndex(raw[end:]); request != nil &&
+				ContinuesVPNPitch(raw[end:end+request[0]]) && !vpnInvitation(normalize(raw[end+request[1]:])) {
+				return true
+			}
+		}
 		// A pitch may precede or follow a support question. Check all
 		// non-question sentences, after excluding warnings and quotations.
 		if hasVPNInvitationSentence(raw) && !containsQuotedPitch(raw) {
@@ -200,6 +209,7 @@ func IsAdDiscussion(m MessageContent) bool {
 	return false
 }
 
+var removalRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:удалите|забаньте|заблокируйте|проверьте)\s+(?:его|е[её]|их|это|сообщение)(?:$|[^\pL])`)
 var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 
 func hasVPNInvitationSentence(raw string) bool {
@@ -234,6 +244,28 @@ func vpnInvitation(text string) bool {
 	return containsOfferToken(text, "подключи", "подключите", "подключись", "подключитесь", "подключайся", "подключайтесь", "скачай", "скачайте", "установи", "установите", "переходи", "переходите") ||
 		containsAny(text, "получи доступ", "получите доступ")
 }
+
+// ContinuesVPNPitch matches the activation step of an already
+// attributed VPN offer. A generic invitation to buy or subscribe does
+// not inherit the previous speaker's identity.
+func ContinuesVPNPitch(value string) bool {
+	text := normalize(reportURL.ReplaceAllString(value, " "))
+	if !vpnInvitation(text) || containsOfferToken(text, "я", "мы", "нас", "мой", "моему", "наш", "нашему",
+		"продам", "продаю", "предлагаю", "продаем", "предлагаем") {
+		return false
+	}
+	if vpnSpelling.MatchString(text) {
+		return true
+	}
+	// The product may be omitted in a bare "подключись <address>".
+	verb, rest, ok := strings.Cut(strings.TrimSpace(value), " ")
+	if !ok || !vpnInvitation(normalize(verb)) {
+		return false
+	}
+	return vpnDestination.MatchString(strings.TrimSpace(rest))
+}
+
+var vpnDestination = regexp.MustCompile(`(?i)^(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31})$`)
 
 func explicitVPNPitch(text string) bool {
 	return vpnInvitation(text) || containsAny(text, "забудь про блокировки", "зачем платить", "хватит платить", "сливать деньги", "летает telegram", "только у нас", "летают все соц", "работают все соц")
