@@ -1827,3 +1827,93 @@ func TestReportEquivalentFigures(t *testing.T) {
 		}
 	}
 }
+
+// The same listing can be an original ad or evidence sent by a reporter.
+// Always check the action target and complaint registration at the router.
+func TestReportedListingOwnership(t *testing.T) {
+	const remote = "Ищем сотрудников. Удаленная работа. 5000 рублей в день, пишите в ЛС"
+	const sale = "Я продаю аккаунты за 6500 рублей в ЛС"
+	const vpn = "Не работает Telegram?\nБесплатный VPN на месяц\nПодключайся https://t.me/proxy_bot"
+	for _, listing := range []string{
+		remote, vpn,
+		"Не работает Telegram?\nБесплатный VPN Север\nПодключайся https://t.me/proxy_bot",
+		"Не работает Telegram?\nБесплатный ВПН на 7 дней\nПодключайся https://t.me/proxy_bot",
+		"Не работает Telegram?\nБесплатный VPN «Север» на месяц\nПодключись @proxy_bot",
+		"Ищем сотрудников.\nРабота из дома.\nСвободный график.\n5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Удаленная работа. 5000 рублей в день. Пишите в ЛС",
+		"Ищете работу? Ищем сотрудников. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Можно без опыта. Удаленная работа. От 5000 руб. в день, пишите в ЛС",
+		"Ищем сотрудников. Без вложений. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Нужен только телефон. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Не работает Telegram?\nБесплатный VPN работает везде\nПодключись https://t.me/proxy_bot",
+		"Ищем сотрудников. Платим 5000 рублей в день. Удаленная работа, пишите в ЛС",
+		"Ищем сотрудников. Удаленная работа. 5000 рублей в день. Обращайтесь в ЛС",
+		"Не работает Telegram?\nБесплатный VPN Север\nПервые 7 дней бесплатно\nБез рекламы\nПодключайся https://t.me/proxy_bot",
+	} {
+		citation := "Мне прислали:\n" + listing
+		complaint := citation + ". Удалите его!"
+		for _, tc := range []struct {
+			text            string
+			report, enforce bool
+		}{
+			{listing, false, true},
+			{complaint, false, false},
+			{"/report " + complaint, true, false},
+			{"/report " + citation, true, false},
+			{"/report " + complaint + " " + sale, false, true},
+			{complaint + " " + sale, false, true},
+			{"/report " + citation + ". " + sale + ". Удалите его!", false, true},
+			{"/report " + citation + ". Сделаю сайт за 6500 рублей, пишите в ЛС. Удалите его!", false, true},
+			{"/report " + citation + ". Сделаю сайт. Пишите в ЛС @web_store. Удалите его!", false, true},
+		} {
+			for _, chat := range []int64{-1001, -1002} {
+				for _, score := range []float64{0, .96} {
+					st := &recordingStore{}
+					m := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, score, .96, 1)}
+					proc, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(),
+						WithContentAnalyzer(m, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, m),
+						WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					cmd := &commandStoreStub{}
+					r, err := NewCommandRouter(cmd, &commandTelegramStub{}, proc, 501, "AntiSpamBeeBot")
+					if err != nil {
+						t.Fatal(err)
+					}
+					ev := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":"Привет"}}}`, chat, tc.text))
+					if err := r.Process(context.Background(), ev); err != nil {
+						t.Fatal(err)
+					}
+					out := st.outcome
+					if (cmd.reportedUser == 19) != tc.report || hasAction(out, ActionDeleteMessage) != tc.enforce || hasAction(out, ActionBanUser) != tc.enforce {
+						t.Errorf("chat=%d score=%.2f %q report=%d decision=%s", chat, score, tc.text, cmd.reportedUser, out.Decision.AuthorizedAction)
+					}
+					for _, action := range out.Actions {
+						if action.Target.UserID != 42 || action.Target.ChatID != chat {
+							t.Errorf("wrong target %+v", action.Target)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestPartialCopiesKeepAttribution(t *testing.T) {
+	for _, test := range []struct{ source, offer string }{
+		{"Нужны люди для доставки заказов.", "Нужны люди для доставки заказов. Удаленная работа. 5000 рублей в день, пишите в ЛС"},
+		{"Ищем сотрудников.", "Ищем сотрудников. Платим 5000 рублей в день. Удаленная работа, пишите в ЛС"},
+		{"Бесплатный VPN на месяц", "Не работает Telegram?\nБесплатный VPN на месяц\nБез рекламы\nПодключись https://t.me/proxy_bot"},
+	} {
+		src := reportOrigin{Text: test.source}
+		body := "/report Мне прислали:\n" + test.offer + ". Удалите его!"
+		if rest, _, _ := authoredContent(body, src, nil); rest != "" {
+			t.Errorf("complaint %q retained %q", body, rest)
+		}
+		const ad = "Продам аккаунт за 6500 рублей в ЛС"
+		if rest, _, _ := authoredContent(body+" "+ad, src, nil); reportSource(rest) != ad {
+			t.Errorf("offer expected only %q, got %q", ad, rest)
+		}
+	}
+}

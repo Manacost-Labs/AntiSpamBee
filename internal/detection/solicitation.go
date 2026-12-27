@@ -227,13 +227,31 @@ var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 // destination on separate lines. Only join an adjacent, directed
 // invitation. A support question, a testimonial or an unrelated object
 // ("подключись к турниру") cannot provide the missing product.
-var vpnHeading = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|над[её]жный|free)\s+)*(?:vpn|впн)(?:\s+(?:бесплатно|без ограничений|без блокировок|[«“"][^»”"]+[»”"]))?[\s\p{So}:,;—–-]*$`)
+// A brand or plan can follow the product name.
+var vpnHeading = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|над[её]жный|free)\s+)*(?:vpn|впн)(?:$|[^\pL\pN_])`)
 
 // IsVPNHeading defines the product boundary for both explicit invitations
 // and reported speech. Neither a brand nor a line break changes ownership.
 func IsVPNHeading(s string) bool {
-	return vpnHeading.MatchString(s)
+	if !vpnHeading.MatchString(s) || strings.ContainsAny(s, "?@/") {
+		return false
+	}
+	text := normalize(s)
+	return !vpnInvitation(text) && !containsAny(text, "еще работает", "все еще", "до сих пор") &&
+		!containsOfferToken(text,
+			"как", "где", "кто", "когда", "куда", "какой", "что", "почему", "зачем", "ли",
+			"не", "перестал", "сломался", "пропал", "помогите", "подскажите", "посоветуйте",
+			"мне", "меня", "вас", "купил", "купила", "скачал", "установил", "использую", "пользуюсь")
 }
+
+// IsVPNPlanDetail joins only terms of a plan to a preceding VPN
+// heading. It cannot provide a product, destination or invitation.
+func IsVPNPlanDetail(value string) bool {
+	return vpnPlanDetail.MatchString(normalize(value))
+}
+
+var vpnPlanDetail = regexp.MustCompile(`^(?:без (?:рекламы|лимитов|ограничений|блокировок|регистрации)|` +
+	`(?:(?:первые|на|всего|от|бесплатно|пробный период) )?(?:\d+ )?(?:день|дня|дней|недел[юияь]|месяц(?:а|ев)?|год|руб(?:лей|ля)?)(?: бесплатно| в месяц| в год)?)$`)
 
 var activationTarget = regexp.MustCompile(`(?i)^(?:(?:здесь|сейчас|по ссылке|по ссылке ниже|через бота|к нему|в боте|по адресу)\s+)*(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
 
@@ -266,6 +284,9 @@ func hasVPNInvitationSentence(raw string) bool {
 			return true
 		}
 		if heading && !question {
+			if pending == "" && IsVPNPlanDetail(clause) {
+				continue
+			}
 			if directedActivation(pending + clause) {
 				return true
 			}

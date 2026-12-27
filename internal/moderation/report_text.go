@@ -297,7 +297,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		}
 	}
 	if copied {
-		maskCopiedQuestions(u, text)
+		maskCopiedPassages(u, text)
 	}
 	return sharedPrefix
 }
@@ -901,18 +901,39 @@ var (
 	supportQuestion = regexp.MustCompile(`(?i)^(?:(?:есть |остались )?вопросы|интересны детали|интересуют подробности)$`)
 )
 
+// A service can name its product and put the price/contact on the next
+// line. End a cited job before either half of a new offer is removed.
+var serviceVoice = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:сделаю|разработаю|создам|настрою|напишу|сверстаю|оформлю|смонтирую|пополняю|пополню|подниму)(?:[^\pL]|$)`)
+
+// A pay verb or an inbox instruction can be part of a quoted vacancy.
+// They do not, on their own, establish an independent advertiser.
+var jobPaymentOrContact = regexp.MustCompile(`(?i)^(?:(?:платим|плачу) (?:от |до |по )?(?:\d|[₽$€])|` +
+	contactInvitation + ` (?:к нам |ко мне )?(?:` + inbox + `|` + salesHandle + `)(?:$|[^\pL]))`)
+
 var earningsQuestion = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарабат\pL*|доход\pL*|деньги|денег|свободное время)(?:[^\pL]|$)`)
 var newSpeaker = regexp.MustCompile(`(?i)^[\s\p{So}]*(?:(?:но|а|зато|теперь|кстати)[,\s]+)*(?:я|мы|мне|нам|мой|наш|у меня|у нас)(?:[^\pL]|$)`)
 
 type reportedPassage struct {
 	active bool
 	lead   reportTopics
+	// A vacancy can give the role, working conditions, pay and contact
+	// in separate sentences. Remember the speaker across those details.
+	jobDetails bool
 }
 
 func (p reportedPassage) continues(sentence string) bool {
 	s := reportSource(sentence)
 	if newSpeaker.MatchString(s) {
 		return false
+	}
+	// Do not infer a new seller from a schedule, a daily rate or a DM
+	// instruction. A new hiring statement, product or first-person sale
+	// is screened separately. Moderator requests delimit passages.
+	if p.jobDetails && !hiringVoice.MatchString(s) && !ownTrade.MatchString(s) &&
+		(!sellerVoice.MatchString(s) || jobPaymentOrContact.MatchString(s)) &&
+		!saleLabel.MatchString(s) && !serviceVoice.MatchString(s) &&
+		!reportAccount.MatchString(s) && !reportVPN.MatchString(s) {
+		return true
 	}
 	if (p.lead.job && (hiringVoice.MatchString(s) || (reportJob.MatchString(s) && !ownTrade.MatchString(s)))) ||
 		(p.lead.account && reportAccount.MatchString(s)) {
@@ -933,13 +954,24 @@ func activationLead(sentence string) bool {
 		!reportJob.MatchString(sentence) && !reportAccount.MatchString(sentence)
 }
 
+// A reference such as "он пишет о работе" does not begin a quote.
+func introducesJob(tail string) bool {
+	sep := speechBreak.FindStringIndex(tail)
+	if sep == nil {
+		return false
+	}
+	listing := strings.TrimLeft(tail[sep[0]:], ":;,—–- \t\r\n")
+	return reportJob.MatchString(listing) || hiringVoice.MatchString(listing)
+}
+
 func (p *reportedPassage) prefix(sentence string) int {
 	prefix := attributedPrefix(sentence)
 	if prefix == 0 && p.lead != (reportTopics{}) && !newSpeaker.MatchString(sentence) &&
 		!sellerVoice.MatchString(sentence) && !saleLabel.MatchString(sentence) &&
 		!speakerChange.MatchString(sentence) && !reportNarrative(networkBlocked.ReplaceAllString(sentence, " ")) {
 		question := questionLead(sentence)
-		if (p.lead.vpn && (activationLead(sentence) || detection.IsVPNHeading(reportSource(sentence)))) ||
+		if (p.lead.vpn && (activationLead(sentence) || detection.IsVPNHeading(reportSource(sentence)) ||
+			detection.IsVPNPlanDetail(sentence))) ||
 			(question && !reportVPN.MatchString(sentence) &&
 				(p.lead.job && !reportAccount.MatchString(sentence) || p.lead.account && !reportJob.MatchString(sentence))) {
 			return len(sentence)
@@ -957,6 +989,13 @@ func (p *reportedPassage) prefix(sentence string) int {
 		}
 	}
 	p.active = prefix > 0 && prefix == len(sentence)
+	if !p.active {
+		p.jobDetails = false
+	} else if _, end := detection.OfferAttribution(sentence); end >= 0 {
+		p.jobDetails = introducesJob(sentence[end:])
+	} else if p.lead.job && (reportJob.MatchString(sentence) || hiringVoice.MatchString(sentence)) {
+		p.jobDetails = true
+	}
 	p.lead = reportTopics{}
 	if p.active && !invitationVerb.MatchString(sentence) {
 		p.lead = introducedTopic(sentence)
@@ -964,29 +1003,32 @@ func (p *reportedPassage) prefix(sentence string) int {
 	return prefix
 }
 
-// Use the intact wording for attribution only. Removing a copied
-// question before parsing it would lose the subject of its answer.
-func maskCopiedQuestions(u telegramapi.TextMask, intact string) {
+// Removing part of a citation before parsing it can lose the subject
+// of a question or disconnect a job title from the rest of the terms.
+// Only extend a masked copy over explicitly attributed speech.
+func maskCopiedPassages(u telegramapi.TextMask, intact string) {
 	if at, _ := detection.OfferAttribution(intact); at < 0 {
 		return
 	}
-	// The same passage parser handles topic changes, a new speaker and
-	// requests to moderators. Do not extend an ordinary copied statement.
-	inQuestion := false
+	// A complete copied statement fills its own line. Only a question
+	// with an answer or a vacancy with dependent details can span a copy.
+	var extend, copied bool
 	visitReportClauses(telegramapi.NewTextMask(intact), intact, func(sentence string, offset, prefix int) {
 		if prefix == 0 {
-			inQuestion = false
+			extend, copied = false, false
 			return
 		}
-		n := unitsLen(sentence[:prefix])
-		if _, end := detection.OfferAttribution(sentence[:prefix]); end >= 0 {
-			tail := offset + unitsLen(sentence[:end])
-			inQuestion = questionLead(sentence[:prefix]) && slices.Contains(u[tail:offset+n], 0)
+		part := sentence[:prefix]
+		n := unitsLen(part)
+		if _, end := detection.OfferAttribution(part); end >= 0 {
+			extend = questionLead(part) || introducesJob(part[end:])
+			copied = false
 		}
-		if inQuestion {
+		if extend && (copied || slices.Contains(u[offset:offset+n], 0)) {
 			u.Remove(offset, n)
+			copied = true
 		}
-		inQuestion = inQuestion && prefix == len(sentence)
+		extend = extend && prefix == len(sentence)
 	})
 }
 
