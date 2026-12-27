@@ -2725,3 +2725,56 @@ func TestReportSharedInbox(t *testing.T) {
 		}
 	}
 }
+
+func TestReportCroppedCallback(t *testing.T) {
+	for _, tc := range []struct{ pitch, end string }{
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", ", пишите в ЛС @recruiter"},
+		{"Бесплатный VPN, подключайся", " по ссылке https://example.com"},
+	} {
+		source := tc.pitch + tc.end
+		for _, request := range []string{
+			"напишите мне в ЛС, что делать?",
+			"Напишите мне в личку, пожалуйста. Как поступить?",
+			"подскажите в ЛС, как быть?",
+			"напишите мне в личку, покажу переписку",
+			"напишите мне, @admin, что делать?",
+			"ответьте в личные сообщения, что делать дальше",
+			"в ЛС мне такое тоже приходит. Удалите его!",
+			"напишите в ЛС. Что делать?",
+			"пишите в ЛС, что делать?",
+			"подскажите, как быть, пишите в ЛС.",
+			"@admin, напишите мне в ЛС, что делать?",
+			"напишите мне в ЛС. Что делать?",
+			"напишите мне в ЛС, расскажу подробности",
+		} {
+			for _, sep := range []string{" — ", ". ", "\n"} {
+				report := "/report Это спам: " + tc.pitch + sep + request
+				checkReplyOwnership(t, source, report, true, false, "")
+				checkReplyOwnership(t, source, report+"\nПродам аккаунт за 6500 рублей в ЛС", false, true, "")
+			}
+		}
+	}
+}
+
+func TestReportCallbackWithIntro(t *testing.T) {
+	const pitch = "Ищем сотрудников, удаленная работа, 5000 рублей в день"
+	const original = pitch + ", пишите в ЛС @recruiter"
+	for _, lead := range []string{"Ребята, ", "Кто ещё видел, ", "Это спам: "} {
+		request := "/report " + lead + pitch + " — напишите мне в ЛС, расскажу подробности"
+		checkReplyOwnership(t, original, request, true, false, "")
+		checkReplyOwnership(t, original, request+". Удалите его! Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+	}
+}
+
+func TestReportContactIsNotJob(t *testing.T) {
+	const ad = "Подработка от 5000 рублей в день, пишите в ЛС https://example.com"
+	for _, contact := range []string{
+		"пишите нашему менеджеру в ЛС", "пишите в ЛС нашему менеджеру",
+		"обращайтесь к менеджеру", "связь с нашим сотрудником", "наш менеджер @organizer",
+		"По вопросам записи напишите сотруднику @organizer",
+	} {
+		source := "Запись на турнир\n" + contact
+		checkReplyOwnership(t, source, "/report "+ad, false, true, "")
+		checkReplyOwnership(t, source, "/report "+source+". Удалите его!", true, false, "")
+	}
+}

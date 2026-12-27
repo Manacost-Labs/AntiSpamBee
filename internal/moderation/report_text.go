@@ -427,7 +427,9 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	add(previous)
 	longest, cut := reportExcerpts(redacted, strings.Fields(view), contacts, lastContact)
 	var cropped string
-	if len(cut) >= 2 && len(cut) > len(longest) {
+	// Matching just the contact instruction in a separate comment
+	// must not crowd out the copied subject of the complaint.
+	if len(cut) >= 2 && (len(cut) > len(longest) || reportedDestination.MatchString(strings.Join(longest, " "))) {
 		cropped = strings.Join(cut, " ")
 		add(cropped)
 	}
@@ -485,25 +487,17 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 			continue
 		}
 		if source == cropped {
-			// A partial quotation must end at a real boundary in the
-			// reply. Never cut the product off changed terms or links.
+			// A continuation may start across a sentence break. Evaluate
+			// inbox language in its own context before treating it as the
+			// destination of the preceding pitch.
 			tail, next := nextReportTerm(after)
-			// A comma or dash may introduce free-form commentary. Check
-			// the continuation on its own before lending it the excerpt.
-			// A changed price, contact or call to action keeps the subject.
-			if tail != "" && !reportNarrative(tail) && !reportPrefix.MatchString(tail) &&
-				(productPrice.MatchString(tail) || reportedTerms.MatchString(tail) ||
-					contactOfNewOffer(fragment, tail) || !reportComment(tail, true)) {
-				continue
-			}
-			// A contact can follow a sentence break. A new recruiter's
-			// address completes the pitch even when its wording changed.
 			if tail == "" {
-				line, _ := nextReportTerm(next)
-				if line != "" && (recruitingStaff.MatchString(line) || !reportNarrative(line)) &&
-					contactOfNewOffer(fragment, line) && !proofLabel.MatchString(line) {
+				line, rest := nextReportTerm(next)
+				if contactOfNewOffer(fragment, line) && continuesCroppedOffer(line, rest) {
 					continue
 				}
+			} else if continuesCroppedOffer(tail, next) {
+				continue
 			}
 		}
 		// In a copied vacancy a replacement mention can be addressed
@@ -575,6 +569,29 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		maskCopiedPassages(u, text)
 	}
 	return shared
+}
+
+// A request for help or an offer of evidence can mention an inbox.
+// Keep actual changes to the terms, a bare contact instruction or an
+// unexplained destination with the offer. Other prose is still screened
+// separately, without the quoted product, price or contact.
+func continuesCroppedOffer(term, rest string) bool {
+	if term == "" || proofLabel.MatchString(term) {
+		return false
+	}
+	if recruitingStaff.MatchString(term) {
+		return true
+	}
+	if reportNarrative(term) || reportPrefix.MatchString(term) {
+		return false
+	}
+	if reportedDestination.MatchString(term) && !callbackRequest.MatchString(term) {
+		// The purpose of a callback may be in the next sentence.
+		next, _ := nextReportTerm(rest)
+		return !asksForAdvice(next) || invitationHandle.MatchString(term) || messageURLPattern.MatchString(term)
+	}
+	return productPrice.MatchString(term) || reportedTerms.MatchString(term) ||
+		invitationHandle.MatchString(term) || !reportComment(term, true)
 }
 
 // Distinguish a copied message from a product prefix in an invitation.
@@ -841,9 +858,10 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 // Distinguish the seller's own invitation from a reporter describing
 // a transaction. These are routing cues only, never proof for a ban.
 const (
-	tradeVerbs  = `(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|присылайте заявки)`
-	sellerVerbs = `(?:` + tradeVerbs + `|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|нужны курьеры|selling|hiring)`
-	offerLabels = `(?:продажа|распродажа|набор|подработка от|подработка за|быстрая работ[её]нка)`
+	callbackText = `[\s,.:;—–-]*(?:` + salesHandle + `[\s,.:;—–-]+)?(?:пожалуйста[\s,]+)?(?:на)?пиши(?:те)?\s+(?:мне|нам|ему|ей|им)(?:[^\pL]|$)`
+	tradeVerbs   = `(?:продам|прода[её]м|продаю|куплю|скупаю|покупаю|присылайте заявки)`
+	sellerVerbs  = `(?:` + tradeVerbs + `|предлагаю|предлагаем|раздаю|разда[её]м|плачу|платим|нанимаю|нанимаем|набираю|набираем|ищу|ищем|приглашаю|приглашаем|требуются|заработай|зарабатывай|нужны курьеры|selling|hiring)`
+	offerLabels  = `(?:продажа|распродажа|набор|подработка от|подработка за|быстрая работ[её]нка)`
 )
 
 var (
@@ -857,14 +875,15 @@ var (
 	sellerContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + `(?: с)?|контакты?|заявки|подробности|связь)(?: в (?:лс|личку|личные сообщения|директ))?[\s:—-]+` + salesHandle + `(?:[^\pL\pN_]|$)`)
 	// Tie "у меня" to the listing itself. A reported loss such as
 	// "у меня выманили деньги" does not make the reporter the seller.
-	ownListing      = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:меня|нас) (?:есть )?` + offerLabels + `(?:[^\pL]|$)`)
-	callbackRequest = regexp.MustCompile(`(?i)^[\s,.:;—–-]*(?:` + salesHandle + `[\s,.:;—–-]+)?(?:пожалуйста[\s,]+)?(?:на)?пиши(?:те)?\s+(?:мне|нам|ему|ей|им)(?:[^\pL]|$)`)
-	addressed       = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
-	sourceOwner     = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:него|не[её]|них)(?:[^\pL]|$)`)
-	lossNarrative   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
-	contactCTA      = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
-	reportContact   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
-	reportRequest   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|предупред|предупрежд|мошенни|оскорб|спам|скам|развод|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
+	ownListing         = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:меня|нас) (?:есть )?` + offerLabels + `(?:[^\pL]|$)`)
+	callbackRequest    = regexp.MustCompile(`(?i)^` + callbackText)
+	postscriptCallback = regexp.MustCompile(`(?i)[,.!?:;—–\r\n]` + callbackText)
+	addressed          = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
+	sourceOwner        = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:него|не[её]|них)(?:[^\pL]|$)`)
+	lossNarrative      = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
+	contactCTA         = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
+	reportContact      = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
+	reportRequest      = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|предупред|предупрежд|мошенни|оскорб|спам|скам|развод|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
 )
 
 // A compact listing can be a solicitation without a verb. Require the
@@ -892,6 +911,15 @@ var (
 	reportVPN     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:vpn|впн)(?:[^\pL]|$)`)
 )
 
+// A contact person's role is not the subject of the original post.
+// Filter addresses only for topic comparison, keeping the actual text
+// intact for the detector and all Telegram offsets.
+var contactRole = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
+	`(?:менеджер|сотрудник|курьер)(?:у|ам)|водител(?:ю|ям)|` +
+	`(?:с|со)\s+(?:наш(?:им|ими)\s+)?(?:(?:менеджер|сотрудник|курьер)(?:ом|ами)|водител(?:ем|ями))|` +
+	`(?:наш|контакты?)[:\s—-]+(?:менеджер|сотрудник|курьер|водитель)` +
+	`)(?:$|[^\pL])`)
+
 type reportTopics struct {
 	account, job, vpn bool
 }
@@ -902,7 +930,7 @@ type reportTopics struct {
 func topicsOf(original, reply string) reportTopics {
 	topics := reportTopics{
 		account: reportAccount.MatchString(original),
-		job:     reportJob.MatchString(original),
+		job:     reportJob.MatchString(contactRole.ReplaceAllString(original, " ")),
 		vpn:     reportVPN.MatchString(original),
 	}
 	// Only run the full detector if it could identify a topic in the
@@ -1103,8 +1131,15 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 	return false
 }
 
+var adviceQuestion = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:что (?:мне |нам |теперь |дальше )?делать|как (?:мне |нам )?(?:быть|поступить|пожаловаться)|помогите|подскажите)(?:[^\pL]|$)`)
+
+func asksForAdvice(text string) bool {
+	return adviceQuestion.MatchString(text) && !sellerVoice.MatchString(text) &&
+		!saleLabel.MatchString(text) && !messageURLPattern.MatchString(text)
+}
+
 func moderatorRequest(text string) bool {
-	return reportRequest.MatchString(staffContact.ReplaceAllString(detection.WithoutSalesAssurances(text), " "))
+	return asksForAdvice(text) || reportRequest.MatchString(staffContact.ReplaceAllString(detection.WithoutSalesAssurances(text), " "))
 }
 
 func reportNarrative(text string) bool {
@@ -1901,6 +1936,15 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 			outreach = topics.separateProof(u, offset, sentence)
 		}
 		if narrative && !outreach {
+			// A bare inbox request immediately before a help question
+			// has no product or seller destination of its own.
+			if hasContact && asksForAdvice(sentence) && !overlapsLink(links, passageStart, offset) {
+				previous := detection.TrimOfferDecoration(reportSource(u[passageStart:offset].Visible()))
+				if reportedDestination.MatchString(previous) && !invitationHandle.MatchString(previous) &&
+					!messageURLPattern.MatchString(previous) {
+					hasContact = false
+				}
+			}
 			finish()
 			u.Remove(offset, n)
 			passageStart = offset + n
@@ -1929,7 +1973,11 @@ func reportComment(text string, hasEvidence bool) bool {
 		return false
 	}
 	// A previous quote cannot explain a separate "пишите @seller".
-	if contact && !request && !callbackRequest.MatchString(text) && (!hasEvidence || contactCTA.MatchString(text)) {
+	// Removing a quotation can leave a salutation before the request.
+	// Keep any separate seller handle or URL on the screening path.
+	callback := callbackRequest.MatchString(text) ||
+		(hasEvidence && !invitationHandle.MatchString(text) && postscriptCallback.MatchString(text))
+	if contact && !request && !callback && (!hasEvidence || contactCTA.MatchString(text)) {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text})
