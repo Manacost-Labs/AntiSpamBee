@@ -598,3 +598,35 @@ func TestInformalReportLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestVPNWrappedActivation(t *testing.T) {
+	const header = "Не работает Telegram?\nБесплатный VPN"
+	const join = "Подключайся https://t.me/proxy_bot"
+	for _, score := range []float64{0, .96} {
+		model := availableSignal(detection.SemanticMessageDetector, score, .96, 1)
+		for _, offer := range []string{
+			header + "\n" + join, header + "\r\n\r\n" + join, header + ". " + join, header + "!\nПодключись @proxy_bot",
+			header + "\nПодключайтесь\nhttps://t.me/proxy_bot", header + "\nПодключайся по ссылке https://t.me/proxy_bot?start=test",
+			header + "\nПодключайся!\nhttps://t.me/proxy_bot", header + "\nПодключайся по ссылке\nhttps://t.me/proxy_bot",
+			"Не работает Telegram?\nБесплатный ВПН\nПереходи t.me/proxy_bot", "Не работает Telegram? Бесплатный VPN «Север»!\n" + join,
+			"Быстрый VPN\n" + join + "! Как скачать? Пишите нам!",
+		} {
+			got := coverageDecision(t, offer, false, detection.Profile{}, model, model)
+			if !hasAction(got, ActionDeleteMessage) || !hasAction(got, ActionBanUser) {
+				t.Errorf("offer %q score %.2f got %s", offer, score, got.Decision.AuthorizedAction)
+			}
+		}
+		for _, discussion := range []string{
+			"Не работает Telegram?\n«Бесплатный VPN\n" + join + "»", header + "\nНе подключайся https://t.me/proxy_bot",
+			"Не работает Telegram?\nОн пишет:\nБесплатный VPN\n" + join, "Он предлагает:\n" + header + "\n" + join,
+			"Мне прислали: " + header + "\n" + join, header + "\nКак подключиться https://t.me/proxy_bot?",
+			"Не работает Telegram?\nБесплатный VPN?\n" + join, header + "\nПодключайся к турниру https://example.com",
+			"Не работает Telegram?\nГде скачать бесплатный VPN\n" + join, header + "\n" + join + "?",
+			header + "\nНужна помощь с игрой.\n" + join,
+		} {
+			if got := coverageDecision(t, discussion, false, detection.Profile{}, model, model); len(got.Actions) != 0 {
+				t.Errorf("discussion %q score %.2f got %s", discussion, score, got.Decision.AuthorizedAction)
+			}
+		}
+	}
+}

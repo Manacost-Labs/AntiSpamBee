@@ -223,21 +223,61 @@ func RemovalRequests(text string) [][]int {
 
 var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 
+// A short product heading may be followed by the activation and its
+// destination on separate lines. Only join an adjacent, directed
+// invitation. A support question, a testimonial or an unrelated object
+// ("подключись к турниру") cannot provide the missing product.
+var vpnHeading = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|free)\s+)*(?:vpn|впн)(?:\s+(?:бесплатно|без ограничений|без блокировок|[«“"][^»”"]+[»”"]))?[\s\p{So}:,;—–-]*$`)
+
+var activationTarget = regexp.MustCompile(`(?i)^(?:(?:здесь|сейчас|по ссылке|по ссылке ниже|через бота|к нему|в боте|по адресу)\s+)*(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
+
+func directedActivation(value string) bool {
+	fields := strings.Fields(strings.TrimLeft(value, " \t👉🔥➡️—–-"))
+	if len(fields) < 2 || !vpnInvitation(normalize(fields[0])) {
+		return false
+	}
+	return activationTarget.MatchString(strings.TrimLeft(strings.Join(fields[1:], " "), " :—–-👉➡️"))
+}
+
 func hasVPNInvitationSentence(raw string) bool {
+	var heading, reported bool
+	var pending string
 	start := 0
-	for _, end := range invitationEnd.FindAllStringIndex(raw, -1) {
-		clause := raw[start:end[0]]
+	ends := invitationEnd.FindAllStringIndex(raw, -1)
+	for _, end := range append(ends, []int{len(raw), len(raw)}) {
+		clause := strings.TrimSpace(raw[start:end[0]])
+		separator := raw[end[0]:end[1]]
 		// Keep an introduction with the invitation on the next line.
-		// A completed testimonial cannot attribute a later sentence.
-		if strings.ContainsAny(raw[end[0]:end[1]], "\r\n") && strings.HasSuffix(strings.TrimSpace(clause), ":") {
+		if strings.ContainsAny(separator, "\r\n") && strings.HasSuffix(clause, ":") {
 			continue
 		}
-		if raw[end[0]] != '?' && vpnInvitationSentence(clause) {
+		start = end[1]
+		if clause == "" {
+			continue
+		}
+		question := separator == "?"
+		if !question && vpnInvitationSentence(clause) {
 			return true
 		}
-		start = end[1]
+		if heading && !question {
+			if directedActivation(pending + clause) {
+				return true
+			}
+			// A bare verb may introduce an address on the next line.
+			// Consume at most one more clause, and only a destination.
+			if pending == "" && vpnInvitation(normalize(clause)) {
+				pending = clause + " "
+				continue
+			}
+		}
+		pending = ""
+		// A speaker introducing a series of questions is still the
+		// source of the following title and activation.
+		heading = !question && !reported && vpnHeading.MatchString(clause)
+		at, _ := OfferAttribution(clause)
+		reported = at >= 0 || (reported && question)
 	}
-	return vpnInvitationSentence(raw[start:])
+	return false
 }
 
 func vpnInvitationSentence(value string) bool {

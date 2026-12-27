@@ -1298,6 +1298,10 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		source, tail string
 		promoting    bool
 	}{
+		{remote, "Удалите его! Ищем сотрудников - удаленная работа, 5000 рублей в день, пишите в ЛС\nНапишите модератору @moderator", false},
+		{remote, "Удалите его! Ищем сотрудников, удаленная работа, 5.000 рублей в день, пишите в ЛС\nНапишите модератору @moderator", false},
+		{remote, "Удалите его! Ищем сотрудников • удалённая работа | 5,000₽ в день, пишите в ЛС\nНапишите модератору @moderator", false},
+		{remote, "Удалите его, а мы ищем сотрудников - удалённая работа, 5.000 руб. в день, пишите в ЛС @recruiter", true},
 		{remote, "Удалите его! Ищем сотрудников, удалённая работа, 5000 рублей в день, пишите в ЛС\nНапишите модератору @moderator", false},
 		{"📢 " + remote, "Удалите его! " + remote + "\nНапишите модератору @moderator", false},
 		{strings.Replace(remote, "сотрудников", "сотру\u200bдников", 1), "Удалите его! " + remote + "\nНапишите модератору @moderator", false},
@@ -1789,6 +1793,35 @@ func TestReportTrialStillRequiresConfirmation(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestReportEquivalentFigures(t *testing.T) {
+	const remote = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	const prefix = "/report Удалите его! "
+	const suffix = "\nНапишите модератору @moderator"
+	for _, sep := range []string{" - ", " ‑ ", " | ", " / ", " • ", "\n", " — "} {
+		for _, price := range []string{"5.000 рублей", "5,000 руб.", "5 000 ₽", "5\u202f000р.", "5000₽", "5’000 руб", "5000 рублей", "5000 рублёй", "5000 рубле\u0308й", "5000 ру\u200bблей"} {
+			body := "Ищем сотрудников" + sep + "удалённая работа, " + price + " в день, пишите в ЛС"
+			for _, pair := range [][2]string{{body, remote}, {remote, body}} {
+				if got, _ := authoredText(prefix+pair[0]+suffix, pair[1], nil); got != "" {
+					t.Errorf("copy %q retained as %q", body, got)
+				}
+			}
+		}
+	}
+	for _, suffix := range []string{"6000 рублей в день, пишите в ЛС @recruiter", "5.000 руб. в день, пишите в ЛС https://example.com/5.000", "5000 рублей в день, пишите в ЛС @new_hiring"} {
+		got, _ := authoredText("/report Удалите его, а мы ищем сотрудников - удаленная работа, "+suffix, remote, nil)
+		if !strings.Contains(got, suffix) || !strings.Contains(got, "ищем сотрудников") {
+			t.Errorf("offer %q reduced to %q", suffix, got)
+		}
+	}
+	const ad = "Подключись к бесплатному VPN https://example.com/"
+	for _, path := range []string{"5.000", "a-b", "a_b", "?ref=5,000"} {
+		got, _ := authoredText("/report "+ad+path, ad+"5000", nil)
+		if got != ad+path {
+			t.Errorf("price formatting changed destination %q to %q", path, got)
 		}
 	}
 }

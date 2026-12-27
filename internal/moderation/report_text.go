@@ -78,6 +78,42 @@ func sameDestinations(a, b []string) bool {
 
 var thousandsGroup = regexp.MustCompile(`^[0-9]{3}(?:[^0-9]|$)`)
 
+// Fold the unit just like the surrounding words. Return its original
+// byte length so the comparison view can skip it without moving links.
+func rubleUnitLen(s string) int {
+	if strings.HasPrefix(s, "₽") {
+		return len("₽")
+	}
+	var word strings.Builder
+	end := 0
+scan:
+	for i, r := range s {
+		switch {
+		case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Mn, r):
+			continue
+		case r == 'ё' || r == 'Ё':
+			word.WriteRune('е')
+		case unicode.IsLetter(r):
+			word.WriteRune(unicode.ToLower(r))
+		case unicode.IsDigit(r) || r == '_':
+			return 0
+		default:
+			break scan
+		}
+		end = i + utf8.RuneLen(r)
+	}
+	switch word.String() {
+	case "р", "руб", "рублей", "рубля", "рубль":
+		return end
+	}
+	return 0
+}
+
+func groupingSeparator(value string, i int, r rune) bool {
+	return i > 0 && value[i-1] >= '0' && value[i-1] <= '9' &&
+		(unicode.IsSpace(r) || strings.ContainsRune(".,'’", r)) && thousandsGroup.MatchString(value[i+utf8.RuneLen(r):])
+}
+
 // Compare spelling and layout without rewriting the text used by the
 // detector. URL paths, referral codes and handles remain significant.
 // Regex offsets in the comparison string map back to the original bytes,
@@ -87,7 +123,11 @@ func reportCopyText(value string) (string, []int) {
 	b.Grow(len(value))
 	offsets := make([]int, 0, len(value)+1)
 	urls := messageURLPattern.FindAllStringIndex(value, -1)
+	afterDigit, skip := false, 0
 	for i, r := range value {
+		if i < skip {
+			continue
+		}
 		if len(urls) > 0 && i >= urls[0][1] {
 			urls = urls[1:]
 		}
@@ -97,11 +137,21 @@ func reportCopyText(value string) (string, []int) {
 				continue
 			case r == 'ё', r == 'Ё':
 				r = 'е'
-			case unicode.IsSpace(r) && i > 0 && value[i-1] >= '0' && value[i-1] <= '9' && thousandsGroup.MatchString(value[i+utf8.RuneLen(r):]):
+			case groupingSeparator(value, i, r):
 				continue
-			case unicode.Is(unicode.So, r), unicode.Is(unicode.Sk, r), strings.ContainsRune(",.;:!?…–—", r):
+			case afterDigit && (r == 'р' || r == 'Р' || r == '₽'):
+				// Ruble abbreviations are equivalent only after an amount.
+				if n := rubleUnitLen(value[i:]); n > 0 {
+					skip = i + n
+					b.WriteByte(' ')
+					r = '₽'
+				}
+			case unicode.Is(unicode.So, r), unicode.Is(unicode.Sk, r), unicode.IsPunct(r) && r != '@' && r != '_', r == '|', r == '−':
 				r = ' '
 			}
+		}
+		if !unicode.IsSpace(r) {
+			afterDigit = r >= '0' && r <= '9'
 		}
 		b.WriteRune(r)
 		for len(offsets) < b.Len() {
