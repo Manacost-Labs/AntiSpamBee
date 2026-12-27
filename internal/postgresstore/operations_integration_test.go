@@ -125,6 +125,15 @@ func TestReviewDecisionPersistsLabelAndQueuesOnlyOneManualDelete(t *testing.T) {
 			Signals: []detection.Signal{{SchemaVersion: "1", Detector: "model.test", DetectorVersion: "v1", Category: "spam.advertising",
 				Status: detection.StatusAvailable, Score: &score, Confidence: &confidence, Severity: detection.SeverityMedium, CreatedAt: time.Now()}},
 		}
+		reviewed := moderation.CampaignIndicator{Kind: "image", Fingerprint: []byte{byte(index), 1}}
+		edited := moderation.CampaignIndicator{Kind: "image", Fingerprint: []byte{byte(index), 2}}
+		if _, err := pool.Exec(ctx, "DELETE FROM moderation_campaign_observations WHERE chat_id=$1", group); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ObserveCampaign(ctx, event.TenantID, target, []moderation.CampaignIndicator{reviewed, edited}, false); err != nil {
+			t.Fatal(err)
+		}
+		outcome.Evidence.BindCampaign(event.EventID, []moderation.CampaignIndicator{reviewed})
 		if err := store.RecordTerminal(ctx, event, outcome); err != nil {
 			t.Fatal(err)
 		}
@@ -149,6 +158,13 @@ func TestReviewDecisionPersistsLabelAndQueuesOnlyOneManualDelete(t *testing.T) {
 		}
 		if ok, err := store.ResolveReview(ctx, event.TenantID, event.EventID, moderator, !spam); err != nil || ok {
 			t.Fatalf("repeat changed outcome=%v err=%v", ok, err)
+		}
+		for i, indicator := range []moderation.CampaignIndicator{reviewed, edited} {
+			next := moderation.ActionTarget{ChatID: group, UserID: 777, MessageID: int64(990 + i)}
+			kinds, err := store.ObserveCampaign(ctx, event.TenantID, next, []moderation.CampaignIndicator{indicator}, false)
+			if err != nil || (len(kinds) > 0) != (spam && i == 0) {
+				t.Fatalf("manual spam=%t version=%d matched=%v err=%v", spam, i, kinds, err)
+			}
 		}
 		var verdict string
 		var actions int

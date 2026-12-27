@@ -592,3 +592,30 @@ func TestOnlyAuthoredChannelPassagesAreEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestPreserveChannelWhenPostsUnavailable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ChatID int64 `json:"chat_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch body.ChatID {
+		case 42:
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"personal_chat":{"id":-1001}}}`))
+		case -1001:
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"title":"Title","description":"Description"}}`))
+		default:
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":403,"description":"Forbidden"}`))
+		}
+	}))
+	defer server.Close()
+	c, err := NewClient(ClientConfig{Token: "test", BaseURL: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.FetchProfile(context.Background(), 42)
+	if err == nil || p.PersonalChannel == nil || p.PersonalChannel.Title != "Title" || p.PersonalChannel.Description != "Description" {
+		t.Fatalf("missing channel or error: %+v %v", p, err)
+	}
+}

@@ -9,7 +9,13 @@ import (
 	"antispambee/internal/events"
 )
 
-const ReasonMediaAnalysisUnavailable = "MEDIA_ANALYSIS_UNAVAILABLE"
+const (
+	ReasonUnreadableMedia          = "UNREADABLE_MEDIA_INVITATION"
+	ReasonMediaAnalysisUnavailable = "MEDIA_ANALYSIS_UNAVAILABLE"
+	ReasonUnreadableSticker        = "UNREADABLE_STICKER"
+	ReasonLocalOffer               = "LOCAL_OFFER_REVIEW"
+	ReasonLocalProfileOffer        = "LOCAL_PROFILE_OFFER_REVIEW"
+)
 
 // NeedsModeratorReview excludes technical failures, which have their own alert.
 func (d Decision) NeedsModeratorReview() bool {

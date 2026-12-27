@@ -4,12 +4,14 @@ import (
 	"antispambee/internal/detection"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"time"
 )
 
 // Evidence preserves the inputs and policy behind an actionable/review decision.
 // It deliberately excludes the raw Telegram envelope and expires after 30 days.
 type Evidence struct {
+	CampaignTags     []string `json:",omitempty"`
 	AuthorUsername   string
 	Version          string
 	Target           ActionTarget
@@ -86,4 +88,13 @@ type HistoryEntry struct {
 	CreatedAt time.Time
 	Evidence  Evidence
 	Actions   string
+}
+
+// BindCampaign ties a verdict to this edit without keeping reusable fingerprints
+// in the longer-lived evidence snapshot. ResolveReview matches the same tags.
+func (e *Evidence) BindCampaign(eventID string, indicators []CampaignIndicator) {
+	for _, indicator := range indicators {
+		digest := sha256.Sum256([]byte(eventID + ":" + indicator.Kind + ":" + hex.EncodeToString(indicator.Fingerprint)))
+		e.CampaignTags = append(e.CampaignTags, hex.EncodeToString(digest[:]))
+	}
 }

@@ -114,6 +114,11 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		return profile, fmt.Errorf("get Telegram personal channel: %w", err)
 	}
 
+	profile.PersonalChannel = &detection.PersonalChannel{
+		Title:       firstNonEmpty(channel.Title, userChat.PersonalChat.Title),
+		Username:    firstNonEmpty(channel.Username, userChat.PersonalChat.Username),
+		Description: channel.Description,
+	}
 	var messages []message
 	if err := c.call(ctx, "getUserPersonalChatMessages", struct {
 		UserID int64 `json:"user_id"`
@@ -160,14 +165,9 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 			postImages = append(postImages, imageID)
 		}
 	}
-	profile.PersonalChannel = &detection.PersonalChannel{
-		Title:              firstNonEmpty(channel.Title, userChat.PersonalChat.Title),
-		Username:           firstNonEmpty(channel.Username, userChat.PersonalChat.Username),
-		Description:        channel.Description,
-		RecentPosts:        posts,
-		RecentPostHasLink:  hiddenLinks,
-		RecentPostImageIDs: postImages,
-	}
+	profile.PersonalChannel.RecentPosts = posts
+	profile.PersonalChannel.RecentPostHasLink = hiddenLinks
+	profile.PersonalChannel.RecentPostImageIDs = postImages
 	return profile, nil
 }
 
