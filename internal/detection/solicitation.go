@@ -3,6 +3,7 @@ package detection
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -223,19 +224,29 @@ func RemovalRequests(text string) [][]int {
 
 var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 
+// TrimOfferDecoration returns a comparison view only. Emoji sequences
+// can include modifiers, variation selectors and joiners. Keep the
+// original string for Telegram offsets, links and evidence.
+func TrimOfferDecoration(s string) string {
+	return strings.TrimLeftFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) ||
+			r == '\ufe0e' || r == '\ufe0f' || r == '\u200d' || r == '\u200b' || r == '\ufeff'
+	})
+}
+
 // A short product heading may be followed by the activation and its
 // destination on separate lines. Only join an adjacent, directed
 // invitation. A support question, a testimonial or an unrelated object
 // ("подключись к турниру") cannot provide the missing product.
 // A brand or plan can follow the product name.
-var vpnHeading = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|над[её]жный|free)\s+)*(?:vpn|впн)(?:$|[^\pL\pN_])`)
+var vpnHeading = regexp.MustCompile(`(?i)^(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|над[её]жный|free)\s+)*(?:vpn|впн)(?:$|[^\pL\pN_])`)
 
 // IsVPNHeading defines the product boundary for both explicit invitations
 // and reported speech. Neither a brand nor a line break changes ownership.
 func IsVPNHeading(s string) bool {
 	// A slash also separates a price from its billing period. Reject
 	// actual destinations instead of treating punctuation as a link.
-	if !vpnHeading.MatchString(s) || strings.ContainsAny(s, "?@") || containsLikelyLink(s) || strings.Contains(s, "://") {
+	if !vpnHeading.MatchString(TrimOfferDecoration(s)) || strings.ContainsAny(s, "?@") || containsLikelyLink(s) || strings.Contains(s, "://") {
 		return false
 	}
 	text := normalize(s)
@@ -251,7 +262,7 @@ func IsVPNHeading(s string) bool {
 func IsVPNPlanDetail(value string) bool {
 	// The general spam normalizer folds digits such as 0 and 3 into
 	// letters. Preserve them in prices and trial periods.
-	text := strings.Join(strings.Fields(strings.Trim(value, " \t\r\n.,;:!—–-")), " ")
+	text := strings.Join(strings.Fields(strings.Trim(TrimOfferDecoration(value), " \t\r\n.,;:!—–-")), " ")
 	return vpnPlanDetail.MatchString(text)
 }
 
@@ -264,11 +275,11 @@ var vpnPlanDetail = regexp.MustCompile(`(?i)^(?:без (?:рекламы|лим�
 var activationTarget = regexp.MustCompile(`(?i)^(?:(?:здесь|сейчас|по ссылке|по ссылке ниже|через бота|к нему|в боте|по адресу)\s+)*(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
 
 func directedActivation(value string) bool {
-	fields := strings.Fields(strings.TrimLeft(value, " \t👉🔥➡️—–-"))
+	fields := strings.Fields(TrimOfferDecoration(strings.TrimLeft(value, " \t—–-")))
 	if len(fields) < 2 || !vpnInvitation(normalize(fields[0])) {
 		return false
 	}
-	return activationTarget.MatchString(strings.TrimLeft(strings.Join(fields[1:], " "), " :—–-👉➡️"))
+	return activationTarget.MatchString(TrimOfferDecoration(strings.TrimLeft(strings.Join(fields[1:], " "), " :—–-")))
 }
 
 // A product heading, price and directed activation may be on adjacent

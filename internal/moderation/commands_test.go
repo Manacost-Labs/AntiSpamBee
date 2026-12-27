@@ -1839,6 +1839,13 @@ func TestReportedListingOwnership(t *testing.T) {
 	const vpn = "Не работает Telegram?\nБесплатный VPN на месяц\nПодключайся https://t.me/proxy_bot"
 	for _, listing := range []string{
 		remote, vpn,
+		"Не работает Telegram?\n⚡️ Быстрый VPN за 99₽/месяц\nПодключайся https://t.me/proxy_bot",
+		"Не работает Telegram?\n🧑‍💻 Бесплатный VPN\n⚡️ Подключись 👉🏻 https://example.com",
+		"Ищем сотрудников. Возраст от 18 лет. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Предлагаем обучение. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Официальное трудоустройство. Стаж не нужен. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Удалённая работа. Любой город. Оформление по договору. Ищем сотрудников. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Удаленная работа. Можно в выходные. 5000 рублей в день, пишите в ЛС",
 		"Не работает Telegram?\nБесплатный VPN Север\nПодключайся https://t.me/proxy_bot",
 		"Не работает Telegram?\nБыстрый VPN за 99₽/месяц\nПодключайся https://t.me/proxy_bot",
 		"Не работает Telegram?\nБыстрый VPN\n99₽/месяц\nПодключайся https://t.me/proxy_bot",
@@ -1936,6 +1943,10 @@ func TestJobEvidenceDoesNotAbsorbNewOffers(t *testing.T) {
 		for _, pitch := range []string{
 			"Регистрируйся в моём казино, бонус за депозит https://example.com",
 			"Играй в казино. Бонус за депозит https://example.com",
+			"Разработаю сайт. Оплата 7000 рублей. Пишите в ЛС @web_store",
+			"Предлагаем обучение игре. 6500 рублей за час. Пишите в ЛС @web_store",
+			"Разовый курс. 6500 рублей. Пишите в ЛС @web_store",
+			"Быстрый VPN за 99₽/месяц. Подключись @proxy_bot",
 			"Сделаю сайт. Оплата 6500 рублей. Пишите в ЛС @web_store",
 			"Играй в казино. 5000 рублей в день. Регистрируйся https://example.com",
 			"Играй в казино, бонус за депозит ежедневно https://example.com",
@@ -1956,6 +1967,26 @@ func TestJobEvidenceDoesNotAbsorbNewOffers(t *testing.T) {
 				if reportSource(kept) != pitch || len(links) != 1 || links[0].URL != link[0].URL {
 					t.Errorf("independent promotion %q retained %q with %v", text, kept, links)
 				}
+			}
+		}
+	}
+}
+
+func TestReportKeepsDestinationsAfterDecoratedQuotes(t *testing.T) {
+	for _, cmd := range []string{"", "/report "} {
+		for _, pitch := range []string{
+			"Не работает Telegram?\n⚡️ Быстрый VPN за 99₽/месяц\nПодключайся https://t.me/proxy_bot",
+			"🧑‍💻 Ищем сотрудников. Берём студентов. Выплаты по пятницам. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		} {
+			const independent = "Продаю аккаунты за 6500 рублей в ЛС"
+			before := cmd + "Мне прислали:\n" + pitch + ". Удалите его! "
+			entities := []messageEntity{
+				{Type: "text_link", Offset: unitsLen(cmd + "Мне прислали:\n"), Length: 2, URL: "https://example.com/quoted"},
+				{Type: "text_link", Offset: unitsLen(before), Length: 6, URL: "https://example.com/own"},
+			}
+			kept, links := authoredText(before+independent, "Привет", entities)
+			if kept != independent || len(links) != 1 || links[0] != entities[1] {
+				t.Errorf("destinations: %q, got %q and %v", before, kept, links)
 			}
 		}
 	}

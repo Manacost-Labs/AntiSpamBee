@@ -944,8 +944,33 @@ type reportedPassage struct {
 	jobDetails bool
 }
 
+// A vacancy can include arbitrary qualifications between its role,
+// work description and pay. Defer attribution for these sentences until
+// the next employment term. Do not span a speaker, product or contact.
+var otherPitch = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
+	`сделаю|разработаю|создам|настрою|напишу|сверстаю|оформлю|смонтирую|пополняю|пополню|подниму|` +
+	`курс(?:ы|а|ов)?|казино|депозит\pL*|крипт\pL*|инвест\pL*|займ\pL*|кредит\pL*|розыгрыш\pL*|регистрируй\pL*|играй\pL*` +
+	`)(?:$|[^\pL])`)
+
+// Only the surrounding vacancy can disambiguate "предлагаем" (for
+// example, employer-provided training). A first-person seller, contact
+// or independently actionable offer still starts a separate passage.
+var employerOffer = regexp.MustCompile(`(?i)^предлагаем\s+`)
+
+func possibleQualification(sentence string) bool {
+	s := detection.TrimOfferDecoration(reportSource(sentence))
+	if newSpeaker.MatchString(s) || speakerChange.MatchString(s) || reportNarrative(s) ||
+		reportContact.MatchString(s) || strings.Contains(s, "@") || messageURLPattern.MatchString(s) ||
+		otherPitch.MatchString(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) ||
+		sellerVoice.MatchString(employerOffer.ReplaceAllString(s, "")) || saleLabel.MatchString(s) || hiringVoice.MatchString(s) {
+		return false
+	}
+	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: s})
+	return signalScore(signal) == 0
+}
+
 func (p reportedPassage) continues(sentence string) bool {
-	s := reportSource(sentence)
+	s := detection.TrimOfferDecoration(reportSource(sentence))
 	if newSpeaker.MatchString(s) {
 		return false
 	}
@@ -984,7 +1009,7 @@ func introducedListing(tail string) string {
 	if sep == nil {
 		return ""
 	}
-	return strings.TrimLeft(tail[sep[0]:], ":;,—–- \t\r\n")
+	return detection.TrimOfferDecoration(strings.TrimLeft(tail[sep[0]:], ":;,—–- \t\r\n"))
 }
 
 func introducesJob(tail string) bool {
@@ -1078,9 +1103,37 @@ func maskCopiedPassages(u telegramapi.TextMask, intact string) {
 func visitReportSentences(u telegramapi.TextMask, text string, visit func(sentence string, offset, prefix int)) {
 	var passage reportedPassage
 	start, offset := 0, 0
+	pending, pendingOffset := -1, 0
 	emit := func(end int) {
 		sentence := text[start:end]
-		visit(sentence, offset, passage.prefix(sentence))
+		before := passage
+		prefix := passage.prefix(sentence)
+		if prefix == 0 && before.jobDetails && end < len(text) && possibleQualification(sentence) {
+			if pending < 0 {
+				pending, pendingOffset = start, offset
+			}
+			passage = before
+			start, offset = end, offset+unitsLen(sentence)
+			return
+		}
+		if pending >= 0 {
+			// A bare address or price cannot close the gap. If the next sentence
+			// does not resume the vacancy, preserve the intervening text
+			// and evaluate the new passage with its own destination.
+			gap := text[pending:start]
+			s := detection.TrimOfferDecoration(reportSource(sentence[:prefix]))
+			if prefix > 0 && attributedPrefix(sentence) == 0 &&
+				(hiringVoice.MatchString(s) || reportJob.MatchString(s) || jobCondition.MatchString(s) ||
+					(jobRate.MatchString(s) && reportContact.MatchString(s))) {
+				visit(gap, pendingOffset, len(gap))
+			} else {
+				visit(gap, pendingOffset, 0)
+				passage = reportedPassage{}
+				prefix = passage.prefix(sentence)
+			}
+			pending = -1
+		}
+		visit(sentence, offset, prefix)
 		start, offset = end, offset+unitsLen(sentence)
 	}
 	// A line wrap between a staff role and its handle is not a new
