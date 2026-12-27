@@ -305,10 +305,7 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 		commandEnd = unitsLen(text[:strings.Index(text, word)+len(word)])
 	}
 	hasQuote := slices.ContainsFunc(entities, func(e messageEntity) bool { return e.Type == "blockquote" || e.Type == "expandable_blockquote" })
-	var requests [][]int
-	if !report {
-		requests = detection.RemovalRequests(text)
-	}
+	requests := detection.RemovalRequests(text)
 	if !report && len(requests) == 0 && !hasQuote && !strings.Contains(text, ">") {
 		return text, entities, false
 	}
@@ -321,11 +318,11 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 		sharedPrefix = maskReportEvidence(u, original, source.newLinks(entities))
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
-	if len(requests) > 0 && remaining != "" && maskInformalReports(u, text, requests) {
+	if len(requests) > 0 && remaining != "" && maskCitedOffers(u, text, requests) {
 		remaining, links = u.Remaining(links)
 		// Treat residual complaint commentary as review-only, just like
 		// a quotation. A fresh pitch or destination is screened as usual.
-		if remaining != "" && len(links) == 0 && reportNarrative(remaining) && reportComment(remaining, true) {
+		if !report && remaining != "" && len(links) == 0 && reportNarrative(remaining) && reportComment(remaining, true) {
 			return remaining, []messageEntity{{Type: "blockquote"}}, false
 		}
 	}
@@ -645,12 +642,14 @@ func (topics reportTopics) separateProof(u telegramapi.TextMask, offset int, sen
 // forward. A new product, plea to a moderator or hiring statement ends it.
 var (
 	reportedTerms       = regexp.MustCompile(`(?i)^[\s.]*(?:оплата|выплаты?|зарплата|ставка|вознаграждение)(?:\s|:|$)`)
-	reportedDestination = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?|(?:на)?писать|контакты?|связь|подробности)?[\s:—-]*(?:` + inbox + `\s*)?(?:` + salesHandle + `)?$`)
+	reportedPrice       = regexp.MustCompile(`(?i)^` + salesPrice + `(?: (?:за смену|в день|за час))?(?:[, ]+` + inbox + `)?$`)
+	reportedDestination = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?(?: мне| нам)?|(?:на)?писать|контакты?|связь|подробности|ссылка)?[\s:—-]*(?:` + inbox + `\s*)?(?:` + salesHandle + `|(?:https?://|t\.me/)\S+)?$`)
+	reportedVPNHeader   = regexp.MustCompile(`(?i)^(?:бесплатный |быстрый |надежный |надёжный )?(?:vpn|впн)$`)
+	reportedActivation  = regexp.MustCompile(`(?i)^(?:подключи(?:сь|те|тесь)?|подключай(?:ся|тесь)|попробуй(?:те)?)(?: к)?(?: нему| этому)?(?: бесплатный| бесплатному)?(?: vpn| впн)?(?: по ссылке)?(?: (?:https?://|t\.me/)\S+| ` + salesHandle + `)?$`)
 	connectivityLead    = regexp.MustCompile(`(?i)(?:не (?:работа|открыва|подключа|груз|загружа|звон|ловит)|перестал\pL* работать|заблокирован|тормоз|пропада\pL* (?:связь|сигнал|интернет))`)
-	networkSubject      = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:telegram|телеграм\pL*|звонк\pL*|связь|интернет|видео|сайт\pL*|соцсет\pL*|блокировк\pL*|соединени\pL*|доступ)(?:$|[^\pL])`)
 	// A blocked connection is not a request to block a user.
 	networkBlocked  = regexp.MustCompile(`(?i)заблокирован(?:а|ы|о)?(?:$|[^\pL])`)
-	supportQuestion = regexp.MustCompile(`(?i)^(?:есть |остались )?вопросы$`)
+	supportQuestion = regexp.MustCompile(`(?i)^(?:(?:есть |остались )?вопросы|интересны детали|интересуют подробности)$`)
 )
 
 type reportedPassage struct {
@@ -662,28 +661,27 @@ func (p reportedPassage) continues(sentence string) bool {
 		return false
 	}
 	s := reportSource(sentence)
-	if p.vpnLead && detection.ContinuesVPNPitch(s) && !reportNarrative(s) {
+	if p.vpnLead && (detection.ContinuesVPNPitch(s) || reportedActivation.MatchString(s)) {
 		return true
 	}
-	if reportedDestination.MatchString(s) || supportQuestion.MatchString(s) {
+	if reportedDestination.MatchString(s) || reportedPrice.MatchString(s) || supportQuestion.MatchString(s) {
 		return true
 	}
 	return reportedTerms.MatchString(s) && !sellerVoice.MatchString(s) && !saleLabel.MatchString(s)
 }
 
-// Each connectivity question belongs to the introduced pitch until
-// the activation, a new product or a change of speaker. Ordinary questions
-// and calls to a moderator are not continuations.
-func connectivityPrompt(sentence string) bool {
-	return connectivityLead.MatchString(sentence) ||
-		(strings.Contains(sentence, "?") && networkSubject.MatchString(sentence))
+// After a speech introduction, consecutive questions can form one
+// lead-in. The eventual answer still has to be a VPN activation. Stop
+// on an independent seller, a change of subject or a moderator request.
+func activationLead(sentence string) bool {
+	return (connectivityLead.MatchString(sentence) || strings.Contains(sentence, "?")) &&
+		!reportJob.MatchString(sentence) && !reportAccount.MatchString(sentence)
 }
 
 func (p *reportedPassage) prefix(sentence string) int {
 	prefix := attributedPrefix(sentence)
-	if prefix == 0 && p.vpnLead && connectivityPrompt(sentence) &&
+	if prefix == 0 && p.vpnLead && (activationLead(sentence) || reportedVPNHeader.MatchString(reportSource(sentence))) &&
 		!sellerVoice.MatchString(sentence) && !saleLabel.MatchString(sentence) &&
-		!reportJob.MatchString(sentence) && !reportAccount.MatchString(sentence) &&
 		!speakerChange.MatchString(sentence) && !reportNarrative(networkBlocked.ReplaceAllString(sentence, " ")) {
 		return len(sentence)
 	}
@@ -694,7 +692,7 @@ func (p *reportedPassage) prefix(sentence string) int {
 	// A bare reference ("он пишет о VPN") is not a speech introduction.
 	p.vpnLead = p.active && !invitationVerb.MatchString(sentence) &&
 		strings.ContainsAny(strings.TrimSpace(sentence), ":\r\n") &&
-		(reportVPN.MatchString(sentence) || connectivityPrompt(sentence))
+		(reportVPN.MatchString(sentence) || activationLead(sentence))
 	return prefix
 }
 
@@ -719,36 +717,27 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 	}
 }
 
-// A plea to remove someone can follow a quoted offer without /report.
-// Remove only the attributed passage and the plea. Keep a separate ad on
-// either side, with only its own Telegram destinations, for all detectors.
-func maskInformalReports(u telegramapi.TextMask, text string, requests [][]int) bool {
+// A request to a moderator ends a citation, even when it follows
+// a comma instead of a period. Apply the same boundary with or without
+// /report. Attribution comes from the speaker, not the type of offer.
+// Keep unrelated text and its own links on either side of the request.
+func maskCitedOffers(u telegramapi.TextMask, text string, requests [][]int) bool {
 	masked := false
 	prev, offset := 0, 0
 	for _, req := range requests {
 		end := offset + unitsLen(text[prev:req[0]])
 		next := end + unitsLen(text[req[0]:req[1]])
-		// A quoted or hidden moderator request cannot delimit authored text.
+		// A request inside an already masked quotation cannot delimit
+		// another passage.
 		if !slices.Contains(u[end:next], 0) {
 			body := u[offset:end]
-			start := -1
-			finish := func(to int) {
-				if start >= 0 && detection.ContinuesVPNPitch(body[start:to].Visible()) {
-					body.Remove(start, to-start)
+			visitReportSentences(body, body.Visible(), func(sentence string, at, prefix int) {
+				if prefix > 0 {
+					body.Remove(at, unitsLen(sentence[:prefix]))
 					u.Remove(end, next-end)
 					masked = true
 				}
-				start = -1
-			}
-			visitReportSentences(body, body.Visible(), func(sentence string, at, prefix int) {
-				if prefix > 0 && start < 0 {
-					start = at
-				}
-				if prefix < len(sentence) {
-					finish(at + unitsLen(sentence[:prefix]))
-				}
 			})
-			finish(len(body))
 		}
 		prev, offset = req[1], next
 	}

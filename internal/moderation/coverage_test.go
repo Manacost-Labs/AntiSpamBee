@@ -523,6 +523,20 @@ func TestInformalReportBounds(t *testing.T) {
 	const job = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
 	const sale = "Я продаю аккаунты за 6500 рублей в ЛС"
 	for _, report := range []string{complaint, multi,
+		"Он пишет: Подключись к бесплатному VPN\nhttps://example.com. Удалите его!",
+		"Он пишет: Подключись к бесплатному VPN. Ссылка https://example.com. Удалите его!",
+		"Он пишет: Не работает телега? Не открываются чаты? Бесплатный VPN. Подключайся https://example.org. Удалите его!",
+		"Он пишет: Не работает Telegram? Проблемы с интернетом? Попробуй бесплатный VPN https://example.com. Удалите его!",
+		"Он пишет: Бесплатный VPN. Подключись к нему по ссылке https://example.com. Удалите его!",
+		"Он пишет: Нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Интересны детали? Удалите его!",
+		"Он предлагает: Подработка. 5000 рублей в ЛС. Удалите его!",
+		"Он пишет: Продаю аккаунты. 5000 рублей. Пишите мне в ЛС. Удалите его!",
+		"Он пишет: Продам аккаунт за 6500 рублей в ЛС. Удалите его!",
+		"Он пишет: Нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Пишите в ЛС. Удалите его!",
+		"Он предлагает: Быстрая работёнка 5000 рублей в ЛС, удалите его!",
+		"Он пишет: Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС — удалите его!",
+		"Он пишет:\nНе работает Telegram? Не скачиваются файлы? Подключись к бесплатному VPN https://example.com, удалите его!",
+		"Он говорит: Сделаю сайт за 6500 рублей, пишите в ЛС. Удалите его!",
 		"Он предлагает: Не открываются сайты? Телеграм заблокирован? Не работают звонки? Пропадает связь? Подключись к бесплатному VPN https://example.com. Удалите его!",
 		"Он предлагает: подключись к бесплатному VPN https://example.com, удалите его!",
 		"Он предлагает: подключись к бесплатному VPN https://example.com. Пожалуйста, удалите его!",
@@ -553,25 +567,28 @@ func TestInformalReportBounds(t *testing.T) {
 }
 
 func TestInformalReportLinks(t *testing.T) {
-	const header = "👋 Он предлагает: подключись к бесплатному VPN здесь. Удалите его!\r\n"
-	const ad = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите сюда"
-	for _, field := range []string{"text", "caption"} {
-		key := "entities"
-		if field == "caption" {
-			key = "caption_entities"
-		}
-		for _, tailLink := range []bool{false, true} {
-			links := []messageEntity{{Type: "text_link", Offset: unitsLen("👋 Он предлагает: подключись к бесплатному VPN "), Length: 5, URL: "https://reported.example"}}
-			if tailLink {
-				links = append(links, messageEntity{Type: "text_link", Offset: unitsLen(header+ad) - 4, Length: 4, URL: "https://new.example"})
+	for _, subject := range []string{"подключись к бесплатному VPN", "продам аккаунт за 6500 рублей", "подработка от 6500 рублей", "сделаю сайт за 6500 рублей"} {
+		before := "👋 Он предлагает: " + subject + " "
+		header := before + "здесь. Удалите его!\r\n"
+		const ad = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите сюда"
+		for _, field := range []string{"text", "caption"} {
+			key := "entities"
+			if field == "caption" {
+				key = "caption_entities"
 			}
-			payload, err := json.Marshal(map[string]any{"message": map[string]any{field: header + ad, key: links}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := messageContent(payload)
-			if got.Text+got.Caption != ad || got.HasLink != tailLink || (tailLink && (len(got.URLs) != 1 || got.URLs[0] != "https://new.example")) {
-				t.Errorf("%s tailLink=%t content=%+v", field, tailLink, got)
+			for _, tailLink := range []bool{false, true} {
+				links := []messageEntity{{Type: "text_link", Offset: unitsLen(before), Length: 5, URL: "https://reported.example"}}
+				if tailLink {
+					links = append(links, messageEntity{Type: "text_link", Offset: unitsLen(header+ad) - 4, Length: 4, URL: "https://new.example"})
+				}
+				payload, err := json.Marshal(map[string]any{"message": map[string]any{field: header + ad, key: links}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := messageContent(payload)
+				if got.Text+got.Caption != ad || got.HasLink != tailLink || (tailLink && (len(got.URLs) != 1 || got.URLs[0] != "https://new.example")) {
+					t.Errorf("%s tailLink=%t content=%+v", field, tailLink, got)
+				}
 			}
 		}
 	}
