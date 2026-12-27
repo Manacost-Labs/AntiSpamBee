@@ -170,7 +170,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		if reportedDestination.MatchString(source) && hiringVoice.MatchString(u[:start].Visible()) {
 			continue
 		}
-		if hiringVoice.MatchString(source) && extendsHiringContact(fragment, after) {
+		if hiringVoice.MatchString(source) && extendsHiringContact(fragment, after, u, start+length, added) {
 			continue
 		}
 		if overlapsLink(added, start, start+length) {
@@ -490,7 +490,32 @@ var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
 // A copied vacancy extended with a new recruiter destination must
 // stay intact, just like an invitation with a changed URL. The contact
 // must overlap or directly follow the vacancy, not a later comment.
-func extendsHiringContact(fragment, after string) bool {
+const recruiterLabel = `(?:контакты?|ссылка|менеджеру|рекрутеру|менеджер|рекрутер|писать|пишите|здесь|сюда|по ссылке|для связи|связь)`
+
+var recruiterDestination = regexp.MustCompile(`(?i)^(?:` + recruiterLabel + `(?: в лс)?[\s:—-]+)?(?:` + salesHandle + `|` + messageURLPattern.String() + `)$`)
+
+func extendsHiringContact(fragment, after string, u telegramapi.TextMask, end int, added []messageEntity) bool {
+	// A bare address followed by a complaint can be the moderator's
+	// handle. Do not combine it with the copied vacancy as local proof.
+	next := strings.TrimLeftFunc(after, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(".,:;–—-", r)
+	})
+	if i := sentenceEnd.FindStringIndex(next); i != nil {
+		if reportNarrative(next[i[1]:]) {
+			return false
+		}
+		next = next[:i[0]]
+	}
+	if recruiterDestination.MatchString(next) && !postReference.MatchString(next) {
+		return true
+	}
+	for _, link := range added {
+		if link.Offset >= end && link.Offset < len(u) && link.Length > 0 && link.Length <= len(u)-link.Offset &&
+			!postReference.MatchString(link.URL) && reportSource(u[end:link.Offset].Visible()) == "" {
+			return true
+		}
+	}
+
 	text := fragment + after
 	for _, span := range staffContact.FindAllStringIndex(text, -1) {
 		if span[1] > len(fragment) {
@@ -528,19 +553,37 @@ var speechInbox = regexp.MustCompile(`(?i)^\s+(?:мне\s+)?` + inbox + `$`)
 // Exclude URL schemes and hyphens within a word.
 var speechBreak = regexp.MustCompile(`[\r\n]|[:,;](?:[^/]|$)|(?:^|[\s\p{Z}])[–—-]|[–—-](?:[\s\p{Z}]|$)`)
 
-func introducesPitch(sentence string) bool {
+// Short recruiting headlines also occur as exclamations or on
+// their own line. A descriptive reference ("пишет о работе") is not
+// an introduction to the next offer.
+var directQuestion = regexp.MustCompile(`(?i)(?:^|[:;,—–\r\n-])[\s\p{So}]*(?:ищешь|ищете|хочешь|хотите|интересует|нужна|нужен)\s+`)
+
+func questionLead(sentence string) bool {
+	end := strings.TrimRightFunc(sentence, func(r rune) bool {
+		return r != '?' && (unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r))
+	})
+	return strings.HasSuffix(end, "?") || directQuestion.MatchString(sentence)
+}
+
+func introducedTopic(sentence string) reportTopics {
 	_, end := detection.OfferAttribution(sentence)
 	if end < 0 {
-		return false
+		return reportTopics{}
 	}
 	tail := strings.TrimRightFunc(sentence[end:], unicode.IsSpace)
-	// Informal reports often omit punctuation before a direct question.
-	if activationLead(tail) {
-		return true
+	// An attributed question can introduce an answer in the same
+	// subject, even when the reporting verb has no punctuation.
+	if questionLead(tail) {
+		if reportJob.MatchString(tail) || earningsQuestion.MatchString(tail) {
+			return reportTopics{job: true}
+		}
+		if reportAccount.MatchString(tail) {
+			return reportTopics{account: true}
+		}
 	}
 	topic := reportVPN.FindStringIndex(tail)
 	sep := speechBreak.FindStringIndex(tail)
-	return topic != nil && sep != nil && sep[0] <= topic[0]
+	return reportTopics{vpn: activationLead(tail) || (topic != nil && sep != nil && sep[0] <= topic[0])}
 }
 
 // A line break can separate a speech introduction from its object.
@@ -671,16 +714,24 @@ var (
 	supportQuestion = regexp.MustCompile(`(?i)^(?:(?:есть |остались )?вопросы|интересны детали|интересуют подробности)$`)
 )
 
+var earningsQuestion = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарабат\pL*|доход\pL*|деньги|денег|свободное время)(?:[^\pL]|$)`)
+var newSpeaker = regexp.MustCompile(`(?i)^[\s\p{So}]*(?:(?:но|а|зато|теперь|кстати)[,\s]+)*(?:я|мы|мне|нам|мой|наш|у меня|у нас)(?:[^\pL]|$)`)
+
 type reportedPassage struct {
-	active, vpnLead bool
+	active bool
+	lead   reportTopics
 }
 
 func (p reportedPassage) continues(sentence string) bool {
-	if !p.active {
+	s := reportSource(sentence)
+	if newSpeaker.MatchString(s) {
 		return false
 	}
-	s := reportSource(sentence)
-	if p.vpnLead && (detection.ContinuesVPNPitch(s) || reportedActivation.MatchString(s)) {
+	if (p.lead.job && (hiringVoice.MatchString(s) || (reportJob.MatchString(s) && !ownTrade.MatchString(s)))) ||
+		(p.lead.account && reportAccount.MatchString(s)) {
+		return true
+	}
+	if p.lead.vpn && (detection.ContinuesVPNPitch(s) || reportedActivation.MatchString(s)) {
 		return true
 	}
 	if reportedDestination.MatchString(s) || reportedPrice.MatchString(s) || supportQuestion.MatchString(s) {
@@ -689,9 +740,7 @@ func (p reportedPassage) continues(sentence string) bool {
 	return reportedTerms.MatchString(s) && !sellerVoice.MatchString(s) && !saleLabel.MatchString(s)
 }
 
-// After a speech introduction, consecutive questions can form one
-// lead-in. The eventual answer still has to be a VPN activation. Stop
-// on an independent seller, a change of subject or a moderator request.
+// Do not treat questions about work or trading as connectivity problems.
 func activationLead(sentence string) bool {
 	return (connectivityLead.MatchString(sentence) || strings.Contains(sentence, "?")) &&
 		!reportJob.MatchString(sentence) && !reportAccount.MatchString(sentence)
@@ -699,17 +748,32 @@ func activationLead(sentence string) bool {
 
 func (p *reportedPassage) prefix(sentence string) int {
 	prefix := attributedPrefix(sentence)
-	if prefix == 0 && p.vpnLead && (activationLead(sentence) || reportedVPNHeader.MatchString(reportSource(sentence))) &&
+	if prefix == 0 && p.lead != (reportTopics{}) && !newSpeaker.MatchString(sentence) &&
 		!sellerVoice.MatchString(sentence) && !saleLabel.MatchString(sentence) &&
 		!speakerChange.MatchString(sentence) && !reportNarrative(networkBlocked.ReplaceAllString(sentence, " ")) {
-		return len(sentence)
+		question := questionLead(sentence)
+		if (p.lead.vpn && (activationLead(sentence) || reportedVPNHeader.MatchString(reportSource(sentence)))) ||
+			(question && !reportVPN.MatchString(sentence) &&
+				(p.lead.job && !reportAccount.MatchString(sentence) || p.lead.account && !reportJob.MatchString(sentence))) {
+			return len(sentence)
+		}
 	}
-	if prefix == 0 && p.continues(sentence) {
-		prefix = len(sentence)
+	if prefix == 0 && p.active {
+		// In "Нужны курьеры, а я продаю ..." only the first
+		// clause belongs to the quoted answer.
+		end := len(sentence)
+		if change := speakerChange.FindStringIndex(sentence); change != nil {
+			end = change[0]
+		}
+		if p.continues(sentence[:end]) {
+			prefix = end
+		}
 	}
 	p.active = prefix > 0 && prefix == len(sentence)
-	// A bare reference ("он пишет о VPN") is not a speech introduction.
-	p.vpnLead = p.active && !invitationVerb.MatchString(sentence) && introducesPitch(sentence)
+	p.lead = reportTopics{}
+	if p.active && !invitationVerb.MatchString(sentence) {
+		p.lead = introducedTopic(sentence)
+	}
 	return prefix
 }
 

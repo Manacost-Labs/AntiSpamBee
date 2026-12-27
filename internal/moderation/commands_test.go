@@ -1342,6 +1342,37 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		{delivery, "Он предлагает в чате:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
 		{delivery, "Он предлагает в чате:\nБесплатный VPN. Подключись https://example.com. Удалите его!", false},
 		{delivery, "Он пишет о VPN-сервисах. " + activation, true},
+		{delivery, "Он пишет: Ищете работу?! Нужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он пишет: Ищешь подработку!\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он пишет: Хотите заработать 👇\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он пишет о работе. Нужны курьеры за 13000 рублей за смену в ЛС", true},
+		{delivery, "Он пишет: Ищете работу? Нужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он пишет — Ищете подработку?\r\nЕсть свободное время?\nНужны курьеры. Оплата 13000 рублей за смену. Пишите в ЛС", false},
+		{"Привет", "Он прислал: Хотите заработать? Ищем людей для доставки заказов. Оплата 13 000 рублей за смену. Пишите в ЛС, удалите его!", false},
+		{"Привет", "Он предлагает: Нужна работа? Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter. Удалите его!", false},
+		{"Привет", "Он говорит: Ищете аккаунт? Продам аккаунт за 6500 рублей в ЛС. Удалите его!", false},
+		{delivery, "Он пишет: Ищете работу? А мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", true},
+		{delivery, "Он пишет: Ищете работу? Нужны курьеры за 13000 рублей за смену в ЛС. Удалите его! " + remote, true},
+		{delivery, "Он пишет: Ищете работу? Нужны курьеры за 13000 рублей за смену в ЛС, а я продаю аккаунты за 6500 рублей в ЛС", true},
+		{delivery, "Он пишет: Ищете работу? " + activation, true},
+		{delivery, "Он пишет: Ищете работу? Я продаю аккаунты за 6500 рублей в ЛС", true},
+		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", true},
+		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС https://example.com", true},
+		{remote, "Удалите его! " + remote + "\n@recruiter", true},
+		{remote, "Удалите его! " + remote + " https://example.com/deal", true},
+		{remote, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС менеджеру @recruiter", true},
+		{remote, "Он пишет: Ищете работу? " + remote + " @recruiter. Удалите его!", false},
+		{remote, remote + ", @admin, забаньте его!", false},
+		{remote, remote + " @admin. Удалите его!", false},
+		{remote, remote + " @moderator! Забаньте его!", false},
+		{remote, remote + " @some_user. Вот его сообщение https://t.me/c/12345/67. Проверьте его!", false},
+		{remote, "Удалите его! " + remote + " здесь https://example.com", true},
+		{remote, "Удалите его! " + remote + " по ссылке https://example.com", true},
+		{remote, "Удалите его! " + remote + " для связи @recruiter", true},
+		{remote, "Он пишет: Нужна работа? Подпишись на мой канал с вакансиями https://example.com", true},
+		{remote, remote + ". Вот его сообщение https://t.me/c/12345/67. Удалите его!", false},
+		{remote, remote + " https://t.me/c/12345/67 — удалите его!", false},
+		{remote, remote + " @admin проверьте ссылку!", false},
 		{delivery, outage + activation + " Удалите его!", false},
 		{delivery, outage + "Не открываются сайты? " + activation + " Удалите его!", false},
 		{delivery, "Он пишет:\nНе работают звонки?\r\nTelegram тормозит?\r\n" + activation + " Удалите его!", false},
@@ -1521,6 +1552,25 @@ func TestReportAttributionLineBoundary(t *testing.T) {
 		entities = append(entities, messageEntity{Type: "text_link", Offset: unitsLen(intro + "\n" + quoted + "\n"), Length: 10, URL: "https://second.example"})
 		if text, links := authoredText(body, source, entities); text != vpn || len(links) != 1 || links[0].URL != "https://second.example" {
 			t.Errorf("after %q retained %q with links %v", quoted, text, links)
+		}
+	}
+}
+
+func TestReportWithNewHiringDestination(t *testing.T) {
+	const remote = "ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	const delivery = "нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Пишите в ЛС"
+	for _, source := range []string{remote, delivery} {
+		for _, dest := range []string{" @recruiter", " https://example.com", "\n@recruiter", " t.me/vacancy_bot", " менеджеру @recruiter", " здесь"} {
+			const intro = "/report 👋 Удалите его, а мы "
+			ad := source + dest
+			var links []messageEntity
+			if dest == " здесь" {
+				links = []messageEntity{{Type: "text_link", Offset: unitsLen(intro+ad) - 5, Length: 5, URL: "https://new.example"}}
+			}
+			got, kept := authoredText(intro+ad, source, links)
+			if got != "а мы "+ad || len(kept) != len(links) {
+				t.Errorf("offer %q retained as %q with links %v", ad, got, kept)
+			}
 		}
 	}
 }
