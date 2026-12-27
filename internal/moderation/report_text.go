@@ -176,7 +176,7 @@ func reportCopyText(value string) (string, []int) {
 	return b.String(), append(offsets, len(value))
 }
 
-type prefixSpan struct{ start, end int }
+type prefixSpan struct{ start, end, offerEnd int }
 
 // A copy can be surrounded by free-form comments. Match the intact
 // source before applying entity offsets. Neither a fragment of a word
@@ -311,7 +311,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 				// match a separate sentence in the original message.
 				keepUntil = hi + n
 				if len(extractURLs(after[:n])) == 0 {
-					shared = append(shared, prefixSpan{start, start + length})
+					shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:n])})
 				}
 				continue
 			}
@@ -320,8 +320,16 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 			(!fullSource && (wordCount == 1 || reportLabel.MatchString(before)) && continuesOffer(after)) {
 			// A new destination on a direct invitation is independent.
 			// A mention alone could address either the seller or a moderator.
-			if len(extractURLs(after)) == 0 {
-				shared = append(shared, prefixSpan{start, start + length})
+			// A URL in a later sentence belongs to that sentence.
+			end := len(after)
+			if sep := sentenceEnd.FindStringIndex(after); sep != nil {
+				end = sep[0]
+			}
+			if req := detection.RemovalRequests(after[:end]); len(req) > 0 {
+				end = req[0][0]
+			}
+			if len(extractURLs(after[:end])) == 0 {
+				shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:end])})
 			}
 			continue
 		}
@@ -499,6 +507,24 @@ func maskReportEvidence(u telegramapi.TextMask, original string, added []message
 	}
 }
 
+// A shared product and its contact require corroboration only for
+// that pitch. Check the other text on its own, without borrowing the
+// title, destination or links from any ambiguous passage. Keep the
+// original for classification if there is no separate actionable offer.
+func separateReportOffer(u telegramapi.TextMask, prefixes []prefixSpan, original string, links []messageEntity) (string, []messageEntity, bool) {
+	other := slices.Clone(u)
+	for _, span := range prefixes {
+		other.Remove(span.start, span.offerEnd-span.start)
+	}
+	maskReportNarrative(other, original, links)
+	text, kept := other.Remaining(links)
+	if text == "" {
+		return "", nil, false
+	}
+	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: text, HasLink: len(kept) > 0})
+	return text, kept, signal.EvidenceCoverage >= .5 && signalScore(signal) >= .9
+}
+
 // The last result flags an ambiguous product prefix carried over from
 // the message being reported. The command router only needs the text.
 func authoredContent(text string, source reportOrigin, entities []messageEntity) (string, []messageEntity, bool) {
@@ -546,6 +572,11 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 	sharedPrefix := slices.ContainsFunc(prefixes, func(span prefixSpan) bool {
 		return !slices.Contains(u[span.start:span.end], 0)
 	})
+	if sharedPrefix {
+		if independent, kept, ok := separateReportOffer(u, prefixes, original, links); ok {
+			return independent, kept, false
+		}
+	}
 	if report && remaining != "" && !sharedPrefix {
 		// Remove evidence and moderator-directed comments with their links
 		// before any price, handle or destination can count toward a sale.
@@ -1198,6 +1229,22 @@ func startsDutyOffer(sentence, following string) bool {
 	heading := detection.TrimOfferDecoration(reportSource(sentence))
 	if !dutyDescription(heading) || dutyLabel.MatchString(heading) {
 		return false
+	}
+	// Reuse the commercial rules on a complete item, including a
+	// destination placed on the following line. Never attach a second
+	// duty or an employer's wage to a potential product heading.
+	term, _ := nextReportTerm(following)
+	address := messageURLPattern.MatchString(term) || invitationHandle.MatchString(term)
+	if otherPitch.MatchString(heading) || invitationVerb.MatchString(heading) || address {
+		candidate := heading
+		if address && reportedDestination.MatchString(term) {
+			candidate += " " + term
+		}
+		signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: candidate})
+		if signalScore(signal) >= .9 && signal.EvidenceCoverage >= .5 && !jobSignal(signal) &&
+			!slices.Contains(signal.ReasonCodes, detection.ReasonShortSolicitation) {
+			return true
+		}
 	}
 	vpn := detection.IsVPNHeading(heading)
 	service := detection.HasServiceSubject(heading)

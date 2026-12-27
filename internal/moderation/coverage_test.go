@@ -609,6 +609,9 @@ func TestVPNWrappedActivation(t *testing.T) {
 	for _, score := range []float64{0, .96} {
 		model := availableSignal(detection.SemanticMessageDetector, score, .96, 1)
 		for _, offer := range []string{
+			header + "\nПодключись https://example.com прямо сейчас",
+			header + "\nСкачай приложение https://example.com",
+			header + "\nСкачай приложение по ссылке: @vpn_bot прямо сейчас",
 			header + "\nПодключись бесплатно по этой ссылке https://t.me/proxy_bot",
 			header + "\nПодключайся уже сегодня в один клик: @proxy_bot",
 			header + "\nПодключись за одну минуту через бота: @proxy_bot",

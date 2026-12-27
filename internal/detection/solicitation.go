@@ -288,7 +288,7 @@ var vpnPlanDetail = regexp.MustCompile(`(?i)^(?:без (?:рекламы|лим�
 // Parse the destination before folding punctuation. A label and its
 // address may be joined by a colon, an arrow or a line break. Preserve
 // the original address and reject invitations with a different object.
-var activationTarget = regexp.MustCompile(`(?i)(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
+var activationTarget = regexp.MustCompile(`(?i)(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))(?:$|[\s,;!—–-])`)
 
 // Accept modifiers of the activation itself, in either order relative
 // to the link label. An object like "к турниру" changes the destination
@@ -300,26 +300,37 @@ var activationLabel = regexp.MustCompile(`^(?:(?:` +
 	`к нему|в боте|ниже|внизу` +
 	`)(?: |$))*$`)
 
+func activationWords(value string) string {
+	// Keep digits in activation times. General spam normalization
+	// replaces 3 and 0 with letters, changing "за 30 секунд".
+	words := strings.FieldsFunc(strings.ToLower(invisibleSeparators.Replace(value)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	return strings.Join(words, " ")
+}
+
 func activationInstruction(value string) bool {
 	instruction := TrimOfferDecoration(value)
 	if strings.HasPrefix(instruction, ">") {
 		return false
 	}
-	// Keep digits in activation times. General spam normalization
-	// replaces 3 and 0 with letters, changing "за 30 секунд".
-	words := strings.FieldsFunc(strings.ToLower(invisibleSeparators.Replace(instruction)), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-	verb, label, _ := strings.Cut(strings.Join(words, " "), " ")
+	verb, label, _ := strings.Cut(activationWords(instruction), " ")
+	switch verb {
+	case "скачай", "скачайте", "установи", "установите":
+		if object, rest, _ := strings.Cut(label, " "); object == "приложение" || object == "клиент" {
+			label = rest
+		}
+	}
 	return vpnInvitation(verb) && activationLabel.MatchString(label)
 }
 
 func directedActivation(value string) bool {
-	// Ignore presentation marks on either side of the instruction.
-	// Keep words, quoted text and the original Telegram entity spans.
+	// A modifier of the invitation can come before or after its
+	// destination. Validate both sides so another object cannot
+	// borrow the product heading. Keep the original URL intact.
 	s := strings.Join(strings.Fields(TrimOfferDecoration(value)), " ")
 	target := activationTarget.FindStringIndex(s)
-	return target != nil && activationInstruction(s[:target[0]])
+	return target != nil && activationInstruction(s[:target[0]]) && activationLabel.MatchString(activationWords(s[target[1]:]))
 }
 
 // A product heading, price and directed activation may be on adjacent

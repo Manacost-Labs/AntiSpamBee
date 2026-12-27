@@ -1838,6 +1838,9 @@ func TestReportedListingOwnership(t *testing.T) {
 	const sale = "Я продаю аккаунты за 6500 рублей в ЛС"
 	const vpn = "Не работает Telegram?\nБесплатный VPN на месяц\nПодключайся https://t.me/proxy_bot"
 	for _, listing := range []string{
+		"Не работает Telegram?\nБесплатный VPN\nПодключись https://example.com прямо сейчас",
+		"Не работает Telegram?\nБесплатный VPN\nСкачай приложение https://example.com",
+
 		"Ищем сотрудников.\nОбязанности:\n• Продажа товаров компании\n• Заказы по телефону\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
 		"Ищем сотрудников.\nОбязанности:\n• Монтаж видео\n• Заказы на доставку\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
 		"Ищем сотрудников.\nОбязанности:\n• Набор и обучение персонала\n5000 рублей. Пишите в ЛС @recruiter",
@@ -2324,6 +2327,49 @@ func TestUnlabelledVacancyLayout(t *testing.T) {
 				if got, _ := authoredText(body, "Привет", nil); !strings.Contains(got, pitch) {
 					t.Errorf("lost %q in %q, got %q", pitch, body, got)
 				}
+			}
+		}
+	}
+}
+
+func TestDutyOfferDestinations(t *testing.T) {
+	for _, cmd := range []string{"", "/report "} {
+		for _, pitch := range []string{
+			"Бесплатный VPN\nПодключись https://example.com прямо сейчас",
+			"Бесплатный VPN\nСкачай приложение https://example.com",
+			"Бесплатный VPN\nСкачай приложение по ссылке: @vpn_bot прямо сейчас",
+			"Инвестируй в крипту, гарантированная прибыль\nhttps://example.com",
+			"Бонус за депозит в казино\nhttps://example.com",
+			"Займ без отказа за пять минут\nhttps://example.com",
+			"Подпишись на мой канал\nhttps://example.com",
+		} {
+			prefix := cmd + "Мне прислали:\nИщем сотрудников:\n• Работа с клиентами\n• "
+			text := prefix + pitch + ". Удалите его!"
+			links := []messageEntity{
+				{Type: "text_link", Offset: unitsLen(prefix[:strings.Index(prefix, "Работа")]), Length: 6, URL: "https://example.com/duty"},
+				{Type: "text_link", Offset: unitsLen(prefix), Length: 4, URL: "https://example.com/offer"},
+			}
+			got, rest := authoredText(text, "Привет", links)
+			if !strings.HasSuffix(reportSource(got), reportSource(pitch)) || len(rest) != 1 || rest[0] != links[1] {
+				t.Errorf("for %q retained %q with links %v", pitch, got, rest)
+			}
+			checkListingOwnership(t, text, false, true, "")
+		}
+	}
+}
+
+func TestSharedProductAndIndependentOffer(t *testing.T) {
+	const title = "Бесплатный VPN"
+	for _, label := range []string{"Это спам: ", "Реклама: ", "Он предлагает:\n", ""} {
+		for _, separator := range []string{"\n", ", "} {
+			for _, ad := range []string{"Ищем сотрудников, удаленная работа, 5000 рублей в день https://example.com", "Подключись к бесплатному ВПН https://example.com", "Продам аккаунт за 6500 рублей в ЛС"} {
+				before := "/report " + label + title + separator + "Подключись @vpn_bot. Удалите его! "
+				text := before + ad
+				kept, _, shared := authoredContent(text, reportOrigin{Text: title}, nil)
+				if kept != ad || shared {
+					t.Errorf("for %q retained %q shared=%v", text, kept, shared)
+				}
+				checkReplyOwnership(t, title, text, false, true, "")
 			}
 		}
 	}
