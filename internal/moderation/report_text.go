@@ -239,7 +239,7 @@ func extendsInvitation(before, source, after string, paired bool) bool {
 	if invitationVerb.MatchString(source) {
 		next := strings.TrimLeft(after, " ,:;–—-!?.…\t\r\n")
 		if url := messageURLPattern.FindStringIndex(next); url != nil && url[0] == 0 {
-			return !postReference.MatchString(next[:url[1]])
+			return !evidenceDestination(next, paired)
 		}
 		if addressed.MatchString(next) {
 			// When the original has a destination on its own line,
@@ -506,6 +506,7 @@ const recruiterLabel = `(?:контакты?|ссылка|менеджеру|р�
 var saleAddress = `(?:` + salesHandle + `|` + messageURLPattern.String() + `)`
 
 var (
+	recruiterCaption     = regexp.MustCompile(`(?i)^` + recruiterLabel + `(?: в лс)?$`)
 	recruiterDestination = regexp.MustCompile(`(?i)^(?:` + recruiterLabel + `(?: в лс)?[\s:—-]+)?` + saleAddress + `(?:$|[^\pL\pN_])`)
 	// A handle followed by free-form commentary may address a moderator.
 	// Require the rest to continue the contact list or the invitation.
@@ -536,31 +537,71 @@ func sellerAddresses(next string) bool {
 // is hiring even when the new address includes hours or other prose.
 var hiringSubject = regexp.MustCompile(`(?i)(?:^|[.!?…\r\n,;—–])\s*(?:(?:а|но|зато)\s+)?(?:мы|я|нам|мне|у нас|у меня)\s+$`)
 
-func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask, end int, added []messageEntity) bool {
-	// A full stop ends a contact instruction. A newline can be its layout.
-	next := strings.TrimLeftFunc(after, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(",:;–—-", r)
-	})
-	contact := next
+// Evidence can be the anchor itself or a caption following a link.
+// A request to intervene can explain an appended address. It cannot
+// explain replacing an original destination or switching to "а мы".
+// Only decide whether to reuse the copy here. Independent content in
+// the rest of the report is always screened separately.
+func evidenceDestination(next string, independent bool) bool {
+	contact, rest := next, ""
 	if i := sentenceEnd.FindStringIndex(next); i != nil {
-		contact = next[:i[0]]
+		contact, rest = next[:i[0]], next[i[1]:]
 	}
-	if recruiterDestination.MatchString(contact) && !postReference.MatchString(contact) {
-		return !addressed.MatchString(contact) || hiringSubject.MatchString(before) || sellerAddresses(next)
+	if postReference.MatchString(contact) {
+		return true
 	}
-	for _, link := range added {
-		if link.Offset >= end && link.Offset < len(u) && link.Length > 0 && link.Length <= len(u)-link.Offset &&
-			!postReference.MatchString(link.URL) && reportSource(u[end:link.Offset].Visible()) == "" {
-			return true
-		}
+	if !independent && reportNarrative(messageURLPattern.ReplaceAllString(next, " ")) {
+		return true
 	}
+	if i := sentenceEnd.FindStringIndex(rest); i != nil {
+		rest = rest[:i[0]]
+	}
+	return proofLabel.MatchString(contact) || proofLabel.MatchString(rest)
+}
 
+func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask, end int, added []messageEntity) bool {
+	// A speaker change introduces an independent listing. Its contact
+	// details may start a new sentence. A separate address otherwise
+	// belongs to the comment, not to the vacancy.
+	own := hiringSubject.MatchString(before)
+	next := strings.TrimLeftFunc(after, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(",:;–—-", r) || own && strings.ContainsRune(".!?…", r)
+	})
+	// A recruiter named within the hiring instruction (e.g. "пишите
+	// нашему администратору @name") is not a request for moderation.
 	text := fragment + after
 	for _, span := range staffContact.FindAllStringIndex(text, -1) {
 		if span[1] > len(fragment) {
 			return span[0] <= len(fragment) || reportSource(text[len(fragment):span[0]]) == ""
 		}
 	}
+	if evidenceDestination(next, own) {
+		return false
+	}
+	if own {
+		line := next
+		if i := sentenceEnd.FindStringIndex(next); i != nil {
+			line = next[:i[0]]
+		}
+		if invitationHandle.MatchString(line) || messageURLPattern.MatchString(line) {
+			return true
+		}
+	}
+	if recruiterDestination.MatchString(next) {
+		return own || !addressed.MatchString(next) || sellerAddresses(next)
+	}
+	for _, link := range added {
+		if link.Offset < end || link.Length <= 0 || link.Offset > len(u)-link.Length || postReference.MatchString(link.URL) {
+			continue
+		}
+		anchor := u[link.Offset : link.Offset+link.Length].Visible()
+		prefix := reportSource(strings.TrimLeft(u[end:link.Offset].Visible(), " .,!?:;–—-…\t\r\n"))
+		if !reportNarrative(anchor) && (own || recruiterCaption.MatchString(anchor) || recruiterCaption.MatchString(prefix)) &&
+			(prefix == "" || recruiterCaption.MatchString(prefix)) {
+			return true
+		}
+	}
+
 	return false
 }
 

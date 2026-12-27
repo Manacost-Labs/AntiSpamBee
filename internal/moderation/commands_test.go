@@ -1578,6 +1578,77 @@ func TestReportAttributionLineBoundary(t *testing.T) {
 	}
 }
 
+func TestReportCopyEvidenceAndHiringContacts(t *testing.T) {
+	const original = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	const proof = "https://example.com/screenshot.png"
+	const ad = "https://example.com/hire"
+	const copied = "/report Спам: " + original
+	const hiring = "/report Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	for _, tc := range []struct {
+		body, anchor, url, keep string
+	}{
+		{copied + "\n" + proof + " — скриншот переписки. Удалите его!", proof, "", ""},
+		{copied + ". вот как было. Удалите его!", "вот как было", proof, ""},
+		{copied + "\n" + proof + ". Это мошенник. Удалите его!", proof, "", ""},
+		{copied + " " + proof + " это опять он. Удалите его!", proof, "", ""},
+		{hiring + ". Наш менеджер @agent, пишите в ЛС", "", "", "@agent"},
+		{copied + ". скриншот переписки. Удалите его!", "скриншот", proof, ""},
+		{copied + " " + proof + " (доказательство). Удалите его!", "", "", ""},
+		{copied + "\n👋 Вот переписка, удалите его!", "Вот переписка", proof, ""},
+		{copied + ". @admin! Что делать?", "", "", ""},
+		{hiring + ". Для связи @recruiter", "", "", "@recruiter"},
+		{hiring + ". По ссылке " + ad, ad, "", ad},
+		{hiring + "!\nКонтакты: @manager", "", "", "@manager"},
+		{hiring + ". По ссылке здесь", "здесь", ad, ad},
+		{copied + "\n" + proof + " — скриншот переписки. Удалите его! Подключись к бесплатному VPN " + ad, proof, "", ad},
+	} {
+		entities := "[]"
+		if tc.anchor != "" {
+			kind := "url"
+			if tc.url != "" {
+				kind = "text_link"
+			}
+			start := strings.Index(tc.body, tc.anchor)
+			entities = fmt.Sprintf(`[{"type":%q,"url":%q,"offset":%d,"length":%d}]`, kind, tc.url, unitsLen(tc.body[:start]), unitsLen(tc.anchor))
+		}
+		for _, group := range []int64{-1001, -1002} {
+			for _, score := range []float64{0, .96} {
+				st, cmd := &recordingStore{}, &commandStoreStub{}
+				model := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, score, .96, 1)}
+				p, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(),
+					WithContentAnalyzer(model, &imageDownloaderStub{}, group), WithAdvertisingAutoban(group, model),
+					WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := NewCommandRouter(cmd, &commandTelegramStub{}, p, 501, "AntiSpamBeeBot")
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"entities":%s,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, group, tc.body, entities, original))
+				if err = r.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				content := messageContent(event.Payload)
+				actions := st.outcome.Actions
+				got := content.Text + " " + strings.Join(content.URLs, " ")
+				if tc.keep == "" {
+					if cmd.reportedUser != 19 || len(actions) != 0 || content.Text != "" || content.HasLink {
+						t.Errorf("group=%d score=%.2f complaint %q report=%d actions=%d retained=%q", group, score, tc.body, cmd.reportedUser, len(actions), got)
+					}
+					continue
+				}
+				target := ActionTarget{Kind: TargetMessage, ChatID: group, UserID: 42, MessageID: 7}
+				if cmd.reportedUser != 0 || len(actions) != 2 || actions[0].Type != ActionDeleteMessage || actions[1].Type != ActionBanUser ||
+					actions[0].Target != target || actions[1].Target != target || !strings.Contains(got, tc.keep) || strings.Contains(got, proof) ||
+					(strings.HasPrefix(tc.body, copied) && strings.Contains(content.Text, original)) {
+					t.Errorf("group=%d score=%.2f offer %q report=%d actions=%d retained=%q", group, score, tc.body, cmd.reportedUser, len(actions), got)
+				}
+			}
+		}
+	}
+}
+
 func TestReportWithNewHiringDestination(t *testing.T) {
 	const remote = "ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
 	const delivery = "нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Пишите в ЛС"
