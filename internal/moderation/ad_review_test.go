@@ -37,6 +37,7 @@ func TestAdditionalAdReview(t *testing.T) {
 		{name: "coaching", body: `"text":"Разбор партий Hearthstone за 500 рублей, пишите в ЛС"`, review: true},
 		{name: "spotify", body: `"text":"Продажа подписок Spotify Premium"`, review: true},
 		{name: "wow boost", body: `"text":"Платная прокачка WoW и прохождение арены"`, review: true},
+		{name: "wow boost homoglyph", body: `"text":"Плaтная прокачка WoW"`, review: true},
 		{name: "subscription pitch", body: `"text":"Подписка на месяц со скидкой. Остались места, пишите мне"`, review: true},
 		{name: "delivery", body: `"text":"Доставка цветов за 999 рублей, пишите в ЛС"`, review: true},
 		{name: "buyer repair story", body: `"text":"Я оплатил ремонт за 3000 рублей, пишите в ЛС, расскажу как всё прошло"`},

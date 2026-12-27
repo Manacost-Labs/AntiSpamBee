@@ -12,12 +12,21 @@ import (
 	"time"
 
 	"antispambee/internal/eventstream"
+	"antispambee/internal/healthcheck"
 	"antispambee/internal/telegram"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--healthcheck" {
+		addr := valueOrDefault(os.Getenv("HTTP_ADDR"), ":8080")
+		if err := healthcheck.Probe(context.Background(), addr, "/readyz"); err != nil {
+			slog.Error("gateway healthcheck failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	config, err := loadConfig(os.Getenv)
 	if err != nil {
 		slog.Error("invalid gateway configuration", "error", err)
@@ -34,10 +43,19 @@ func main() {
 }
 
 func run(ctx context.Context, config config) error {
+	natsClosed := make(chan struct{}, 1)
 	connection, err := nats.Connect(
 		config.NATSURL,
 		nats.Name("antispambee-gateway"),
 		nats.Timeout(5*time.Second),
+		nats.MaxReconnects(-1),
+		nats.ReconnectWait(2*time.Second),
+		nats.ClosedHandler(func(*nats.Conn) {
+			select {
+			case natsClosed <- struct{}{}:
+			default:
+			}
+		}),
 	)
 	if err != nil {
 		return fmt.Errorf("connect to NATS: %w", err)
@@ -101,6 +119,11 @@ func run(ctx context.Context, config config) error {
 			return nil
 		}
 		return fmt.Errorf("serve gateway HTTP: %w", err)
+	case <-natsClosed:
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelShutdown()
+		_ = server.Shutdown(shutdownCtx)
+		return fmt.Errorf("NATS connection closed unexpectedly")
 	case <-ctx.Done():
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancelShutdown()

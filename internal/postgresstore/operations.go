@@ -16,6 +16,8 @@ type OperationsStatus struct {
 	RetryingActions int
 	ModelErrors     int
 	FailedReviews   int
+	StuckActions    int
+	StuckReviews    int
 }
 
 func (s *Store) OperationsStatus(ctx context.Context, chatID int64) (OperationsStatus, error) {
@@ -47,8 +49,19 @@ func (s *Store) OperationsStatus(ctx context.Context, chatID int64) (OperationsS
 				SELECT count(*) FROM moderation_command_reply_outbox o3
 				WHERE o3.event_id = r.event_id
 				  AND o3.recipient_chat_id = p.moderator_chat_id
-			  ) < $4)`, chatID, detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable, MaxAutomaticReviewDeliveries).
-		Scan(&status.ModeratorID, &status.FailedActions, &status.RetryingActions, &status.ModelErrors, &status.FailedReviews)
+			  ) < $4),
+		(SELECT count(*) FROM moderation_actions
+			WHERE chat_id=$1
+			  AND ((status='PENDING' AND created_at <= now()-interval '2 minutes' AND next_attempt_at <= now()-interval '2 minutes')
+			    OR (status='CLAIMED' AND lease_until <= now()-interval '2 minutes'))),
+		(SELECT count(*) FROM moderation_command_reply_outbox o
+			JOIN moderation_reviews r ON r.event_id = o.event_id
+			JOIN moderation_evidence e ON e.event_id = r.event_id
+			WHERE e.chat_id=$1 AND r.verdict IS NULL AND e.expires_at > now()
+			  AND ((o.status='PENDING' AND o.created_at <= now()-interval '2 minutes' AND o.next_attempt_at <= now()-interval '2 minutes')
+			    OR (o.status='CLAIMED' AND o.lease_until <= now()-interval '2 minutes')))`,
+		chatID, detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable, MaxAutomaticReviewDeliveries).
+		Scan(&status.ModeratorID, &status.FailedActions, &status.RetryingActions, &status.ModelErrors, &status.FailedReviews, &status.StuckActions, &status.StuckReviews)
 	return status, err
 }
 

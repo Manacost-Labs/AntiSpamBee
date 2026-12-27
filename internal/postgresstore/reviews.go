@@ -270,43 +270,6 @@ func (s *Store) RecoverFailedReviewsForChat(ctx context.Context, chatID, moderat
 	return requeuePendingReviewsForChat(ctx, s.pool, tenantID, chatID, moderatorChatID, maxDeliveries)
 }
 
-// RecoverFailedReviewsForModerator re-enqueues pending undelivered review cards
-// across all communities bound to the moderator when they interact with the bot.
-func (s *Store) RecoverFailedReviewsForModerator(ctx context.Context, tenantID string, moderatorChatID int64) (int, error) {
-	if tenantID == "" || moderatorChatID <= 0 {
-		return 0, nil
-	}
-	rows, err := s.pool.Query(ctx, `SELECT chat_id FROM community_policies
-		WHERE tenant_id = $1 AND moderator_chat_id = $2`, tenantID, moderatorChatID)
-	if err != nil {
-		return 0, fmt.Errorf("list moderator chats for review recovery: %w", err)
-	}
-	var chats []int64
-	for rows.Next() {
-		var chatID int64
-		if err := rows.Scan(&chatID); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		chats = append(chats, chatID)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	rows.Close()
-
-	total := 0
-	for _, chatID := range chats {
-		n, err := requeuePendingReviewsForChat(ctx, s.pool, tenantID, chatID, moderatorChatID, 0)
-		if err != nil {
-			return total, err
-		}
-		total += n
-	}
-	return total, nil
-}
-
 func reviewReason(reason string) string {
 	switch reason {
 	case moderation.ReasonUnreadableMedia:

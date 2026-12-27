@@ -8,7 +8,12 @@ import (
 	"time"
 
 	"antispambee/internal/events"
+	"github.com/nats-io/nats.go/jetstream"
 )
+
+// ErrMalformedEvent marks permanently undecodable payloads that are terminated
+// instead of retried forever.
+var ErrMalformedEvent = errors.New("malformed Telegram event")
 
 type eventProcessor interface {
 	Process(context.Context, events.TelegramUpdate) error
@@ -20,6 +25,14 @@ type Message interface {
 	DoubleAck(context.Context) error
 	NakWithDelay(time.Duration) error
 	InProgress() error
+}
+
+type terminableMessage interface {
+	Term() error
+}
+
+type metadataMessage interface {
+	Metadata() (*jetstream.MsgMetadata, error)
 }
 
 // ProcessedEventStore identifies committed moderation decisions. Commands whose
@@ -64,7 +77,7 @@ func NewHandler(processor eventProcessor, retryDelay time.Duration, options ...H
 func (h *Handler) Handle(ctx context.Context, message Message) error {
 	var event events.TelegramUpdate
 	if err := json.Unmarshal(message.Data(), &event); err != nil {
-		return h.nak(message, fmt.Errorf("decode Telegram event: %w", err))
+		return h.term(message, fmt.Errorf("%w: %w", ErrMalformedEvent, err))
 	}
 
 	// Keep the broker's 30-second acknowledgment window alive while external
@@ -120,9 +133,43 @@ func (h *Handler) process(ctx context.Context, event events.TelegramUpdate) erro
 	return h.processor.Process(ctx, event)
 }
 
+func (h *Handler) term(message Message, cause error) error {
+	if terminable, ok := message.(terminableMessage); ok {
+		if err := terminable.Term(); err != nil {
+			return fmt.Errorf("%v; terminate malformed event: %w", cause, err)
+		}
+		return cause
+	}
+	return h.nak(message, cause)
+}
+
 func (h *Handler) nak(message Message, cause error) error {
-	if err := message.NakWithDelay(h.retryDelay); err != nil {
+	delay := h.retryDelayFor(message, cause)
+	if err := message.NakWithDelay(delay); err != nil {
 		return fmt.Errorf("%v; request delayed redelivery: %w", cause, err)
 	}
 	return cause
+}
+
+func (h *Handler) retryDelayFor(message Message, cause error) time.Duration {
+	delay := h.retryDelay
+	var fast interface{ FastRetry() bool }
+	if errors.As(cause, &fast) && fast.FastRetry() {
+		return delay
+	}
+	metaMsg, ok := message.(metadataMessage)
+	if !ok {
+		return delay
+	}
+	meta, err := metaMsg.Metadata()
+	if err != nil || meta == nil || meta.NumDelivered <= 1 {
+		return delay
+	}
+	const maxBackoff = 5 * time.Minute
+	shift := min(meta.NumDelivered-1, 6)
+	backedOff := delay * time.Duration(1<<shift)
+	if backedOff > maxBackoff || backedOff <= 0 {
+		return maxBackoff
+	}
+	return backedOff
 }

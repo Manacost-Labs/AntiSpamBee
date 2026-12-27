@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"antispambee/internal/actionworker"
+	"antispambee/internal/healthcheck"
 	"antispambee/internal/postgresstore"
 	"antispambee/internal/telegramapi"
 
@@ -19,6 +20,17 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--healthcheck" {
+		addr := os.Getenv("ACTION_WORKER_HTTP_ADDR")
+		if addr == "" {
+			addr = ":8081"
+		}
+		if err := healthcheck.Probe(context.Background(), addr, "/readyz"); err != nil {
+			slog.Error("action worker healthcheck failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	config, err := loadConfig(os.Getenv)
 	if err != nil {
 		slog.Error("invalid action worker configuration", "error", err)
@@ -60,27 +72,44 @@ func run(ctx context.Context, config config) error {
 	server := healthServer(config.HTTPAddress, pool)
 	serverErrors := make(chan error, 1)
 	go func() { serverErrors <- server.ListenAndServe() }()
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	defer cancelWorker()
 	workerErrors := make(chan error, 1)
-	go func() { workerErrors <- consumeActions(ctx, worker, config.PollInterval) }()
+	go func() { workerErrors <- consumeActions(workerCtx, worker, config.PollInterval) }()
 	slog.Info("action worker started", "worker_id", config.WorkerID)
 
+	var runErr error
+	workerDone := false
 	select {
 	case err := <-serverErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("serve action worker health endpoint: %w", err)
+			runErr = fmt.Errorf("serve action worker health endpoint: %w", err)
 		}
+		cancelWorker()
 	case err := <-workerErrors:
-		if err != nil {
-			return err
-		}
+		workerDone = true
+		runErr = err
 	case <-ctx.Done():
+		cancelWorker()
+	}
+	if !workerDone {
+		select {
+		case err := <-workerErrors:
+			if runErr == nil {
+				runErr = err
+			}
+		case <-time.After(25 * time.Second):
+			if runErr == nil {
+				runErr = fmt.Errorf("drain action worker: timeout")
+			}
+		}
 	}
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelShutdown()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown action worker health endpoint: %w", err)
+	if err := server.Shutdown(shutdownCtx); err != nil && runErr == nil {
+		runErr = fmt.Errorf("shutdown action worker health endpoint: %w", err)
 	}
-	return nil
+	return runErr
 }
 
 type actionRunner interface {
@@ -89,7 +118,13 @@ type actionRunner interface {
 
 func consumeActions(ctx context.Context, worker actionRunner, pollInterval time.Duration) error {
 	for {
-		worked, err := worker.RunOnce(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		// Let an in-flight Telegram call and its DB completion finish cleanly on shutdown.
+		stepCtx, cancelStep := context.WithTimeout(context.Background(), 25*time.Second)
+		worked, err := worker.RunOnce(stepCtx)
+		cancelStep()
 		if err != nil && ctx.Err() == nil {
 			slog.Error("moderation action attempt failed", "error", err)
 		}

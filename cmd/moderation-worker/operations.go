@@ -34,6 +34,9 @@ func operationalAlerts(queueSlow, queueUnavailable bool, stats postgresstore.Ope
 	if stats.FailedReviews > 0 {
 		alerts = append(alerts, operationsAlert{"review_delivery", fmt.Sprintf("Не удалось доставить карточки проверки модератору: %d. Бот повторит доставку; если карточки не приходят, отправьте /start или перепривяжите группу через /link.", stats.FailedReviews)})
 	}
+	if stats.StuckActions > 0 || stats.StuckReviews > 0 {
+		alerts = append(alerts, operationsAlert{"action_worker_stalled", fmt.Sprintf("Воркер исполнения не забирает очередь более 2 минут (действий: %d, карточек: %d). Проверьте action-worker.", stats.StuckActions, stats.StuckReviews)})
+	}
 	return alerts
 }
 

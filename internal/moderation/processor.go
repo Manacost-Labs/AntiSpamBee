@@ -16,7 +16,12 @@ import (
 	"antispambee/internal/telegramapi"
 )
 
-var ErrContentUnavailable = errors.New("multimodal moderation temporarily unavailable")
+type fastRetryError string
+
+func (e fastRetryError) Error() string   { return string(e) }
+func (e fastRetryError) FastRetry() bool { return true }
+
+var ErrContentUnavailable error = fastRetryError("multimodal moderation temporarily unavailable")
 
 // TerminalState records the durable outcome of moderation processing.
 type TerminalState string
@@ -865,6 +870,7 @@ func behaviorErrorSignal() detection.Signal {
 		Severity:        detection.SeverityInfo,
 		ReasonCodes:     []string{detection.ReasonBehaviorStoreFailed},
 		MatchedRules:    []string{},
+		CreatedAt:       time.Now().UTC(),
 	}
 }
 

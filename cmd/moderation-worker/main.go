@@ -14,6 +14,7 @@ import (
 
 	"antispambee/internal/detection"
 	"antispambee/internal/eventstream"
+	"antispambee/internal/healthcheck"
 	"antispambee/internal/mediaocr"
 	"antispambee/internal/moderation"
 	"antispambee/internal/openrouter"
@@ -26,6 +27,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--healthcheck" {
+		addr := valueOrDefault(os.Getenv("MODERATION_WORKER_HTTP_ADDR"), ":8082")
+		if err := healthcheck.Probe(context.Background(), addr, "/readyz"); err != nil {
+			slog.Error("moderation worker healthcheck failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	config, err := loadConfig(os.Getenv)
 	if err != nil {
 		slog.Error("invalid moderation worker configuration", "error", err)
@@ -47,6 +56,7 @@ func run(ctx context.Context, config config) error {
 		return err
 	}
 	var semanticOptions []moderation.ProcessorOption
+	var appServerFallbacks func() uint64
 	if config.OpenRouterAPIKey != "" {
 		clientConfig := openrouter.ClientConfig{
 			APIKey:  config.OpenRouterAPIKey,
@@ -69,6 +79,7 @@ func run(ctx context.Context, config config) error {
 				if err != nil {
 					return err
 				}
+				appServerFallbacks = content.AppServerFallbacks
 				slog.Info("using Codex App Server for content classification", "model", config.AppServerContentModel, "fallback_model", config.OpenRouterContentModel)
 			}
 			groups := config.OpenRouterContentChatIDs
@@ -145,7 +156,7 @@ func run(ctx context.Context, config config) error {
 		)
 		if err == nil {
 			cancelProvision()
-			return consume(ctx, consumer, connection.IsConnected, pool, profiles, semanticOptions, imageOCR, config)
+			return consume(ctx, consumer, connection.IsConnected, pool, profiles, semanticOptions, imageOCR, appServerFallbacks, config)
 		}
 	}
 	cancelProvision()
@@ -160,6 +171,7 @@ func consume(
 	profiles *telegramapi.Client,
 	semanticOptions []moderation.ProcessorOption,
 	imageOCR *mediaocr.Extractor,
+	appServerFallbacks func() uint64,
 	config config,
 ) error {
 	store, err := postgresstore.New(pool)
@@ -196,11 +208,18 @@ func consume(
 		return err
 	}
 
-	metrics := &workerMetrics{}
+	metrics := &workerMetrics{appServerFallbacks: appServerFallbacks}
+	// Keep an independent handler context so SIGTERM drains in-flight work
+	// cleanly instead of aborting an active DB commit or DoubleAck.
+	handlerCtx, cancelHandler := context.WithCancel(context.Background())
+	defer cancelHandler()
 	consumeContext, err := consumer.Consume(
 		func(message jetstream.Msg) {
-			if err := handler.Handle(ctx, message); err != nil {
+			if err := handler.Handle(handlerCtx, message); err != nil {
 				metrics.failed.Add(1)
+				if errors.Is(err, eventstream.ErrMalformedEvent) {
+					metrics.terminated.Add(1)
+				}
 				if errors.Is(err, moderation.ErrContentUnavailable) {
 					metrics.modelRetries.Add(1)
 				}
@@ -208,6 +227,7 @@ func consume(
 				return
 			}
 			metrics.processed.Add(1)
+			metrics.lastEventUnix.Store(time.Now().Unix())
 		},
 		jetstream.PullMaxMessages(eventstream.ModerationPullBatchSize),
 		jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
@@ -244,30 +264,38 @@ func consume(
 		}
 	case err := <-serverErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
+			consumeContext.Drain()
+			cancelHandler()
 			consumeContext.Stop()
 			return fmt.Errorf("serve moderation worker health endpoint: %w", err)
 		}
 	}
 	consumeContext.Drain()
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelShutdown()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown moderation worker health endpoint: %w", err)
-	}
-
 	select {
 	case <-consumeContext.Closed():
-		return consumeErr
-	case <-time.After(10 * time.Second):
+	case <-time.After(25 * time.Second):
+		cancelHandler()
 		consumeContext.Stop()
-		return fmt.Errorf("drain moderation consumer: timeout")
+		if consumeErr == nil {
+			consumeErr = fmt.Errorf("drain moderation consumer: timeout")
+		}
 	}
+	cancelHandler()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShutdown()
+	if err := server.Shutdown(shutdownCtx); err != nil && consumeErr == nil {
+		return fmt.Errorf("shutdown moderation worker health endpoint: %w", err)
+	}
+	return consumeErr
 }
 
 type workerMetrics struct {
-	processed    atomic.Uint64
-	failed       atomic.Uint64
-	modelRetries atomic.Uint64
+	processed          atomic.Uint64
+	failed             atomic.Uint64
+	terminated         atomic.Uint64
+	modelRetries       atomic.Uint64
+	lastEventUnix      atomic.Int64
+	appServerFallbacks func() uint64
 }
 
 func moderationHealthServer(address string, pool *pgxpool.Pool, queueConnected func() bool, metrics *workerMetrics) *http.Server {
@@ -289,10 +317,24 @@ func moderationHealthServer(address string, pool *pgxpool.Pool, queueConnected f
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		fallbacks := uint64(0)
+		if metrics.appServerFallbacks != nil {
+			fallbacks = metrics.appServerFallbacks()
+		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = fmt.Fprintf(w,
-			"antispambee_events_processed_total %d\nantispambee_events_failed_total %d\n",
-			metrics.processed.Load(), metrics.failed.Load(),
+			"antispambee_events_processed_total %d\n"+
+				"antispambee_events_failed_total %d\n"+
+				"antispambee_events_terminated_total %d\n"+
+				"antispambee_model_retries_total %d\n"+
+				"antispambee_app_server_fallbacks_total %d\n"+
+				"antispambee_last_event_timestamp_seconds %d\n",
+			metrics.processed.Load(),
+			metrics.failed.Load(),
+			metrics.terminated.Load(),
+			metrics.modelRetries.Load(),
+			fallbacks,
+			metrics.lastEventUnix.Load(),
 		)
 	})
 	return &http.Server{
