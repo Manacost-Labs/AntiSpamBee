@@ -230,8 +230,12 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		return false
 	}
 	var sharedPrefix, copied bool
+	keepUntil := 0
 	for _, match := range pattern.FindAllStringIndex(view, -1) {
 		lo, hi := offsets[match[0]], offsets[match[1]]
+		if lo < keepUntil {
+			continue
+		}
 		before, after := text[:lo], text[hi:]
 		prev, _ := utf8.DecodeLastRuneInString(before)
 		if before != "" && (unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_') {
@@ -282,6 +286,15 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 				continue
 			}
 		}
+		if len(urls) == 0 && detection.IsVPNHeading(fragment) {
+			if n := wrappedInvitationLen(raw, after, start+length, added); n > 0 {
+				// A price or trial line in this new pitch can also
+				// match a separate sentence in the original message.
+				keepUntil = hi + n
+				sharedPrefix = len(extractURLs(after[:n])) == 0
+				continue
+			}
+		}
 		if (len(urls) == 0 && extendsInvitation(before, source, after, paired[source])) ||
 			(!fullSource && (wordCount == 1 || reportLabel.MatchString(before)) && continuesOffer(after)) {
 			// A new destination on a direct invitation is independent.
@@ -319,6 +332,67 @@ var (
 	invitationHandle = regexp.MustCompile(`(?i)(?:^|\s)` + salesHandle + `(?:$|[^\pL\pN_])`)
 	sentenceEnd      = regexp.MustCompile(`[\r\n][\s\p{Z}]*|[.!?…](?:[\s\p{Z}]+|$)`)
 )
+
+// Keep the source span until the adjacent activation has been checked.
+// A matching product heading is not a copy of a new destination. Stop
+// at the first unrelated clause and never borrow a later evidence link.
+func wrappedInvitationLen(original, after string, offset int, added []messageEntity) int {
+	rest := strings.TrimLeft(after, " ,:;–—-!.…\t\r\n")
+	if !strings.ContainsAny(after[:len(after)-len(rest)], "\r\n") {
+		return 0
+	}
+	pending := false
+	for rest != "" {
+		line, next := nextReportTerm(rest)
+		if !pending && detection.IsVPNPlanDetail(line) {
+			rest = next
+			continue
+		}
+		// A repeated product starts a separate invitation. A bare
+		// activation can attach only its own destination on the next line.
+		if pending {
+			if !reportedDestination.MatchString(line) {
+				break
+			}
+		} else if reportVPN.MatchString(invitationHandle.ReplaceAllString(messageURLPattern.ReplaceAllString(line, " "), " ")) || !detection.ContinuesVPNPitch(line) {
+			break
+		}
+		n := len(after) - len(next)
+		if len(added) > 0 && overlapsLink(added, offset+unitsLen(after[:len(after)-len(rest)]), offset+unitsLen(after[:n])) {
+			return n
+		}
+		if urls := extractURLs(line); len(urls) > 0 {
+			if !postReference.MatchString(line) && !slices.ContainsFunc(extractURLs(original), func(old string) bool {
+				return sameDestinations([]string{old}, urls)
+			}) {
+				return n
+			}
+			break
+		}
+		if handle := reportSource(invitationHandle.FindString(line)); handle != "" {
+			if !slices.ContainsFunc(invitationHandle.FindAllString(original, -1), func(old string) bool {
+				return strings.EqualFold(reportSource(old), handle)
+			}) {
+				return n
+			}
+			break
+		}
+		if pending {
+			break
+		}
+		pending = true
+		rest = next
+	}
+	return 0
+}
+
+func nextReportTerm(text string) (term, rest string) {
+	end := len(text)
+	if sep := sentenceEnd.FindStringIndex(text); sep != nil {
+		end = sep[1]
+	}
+	return detection.TrimOfferDecoration(reportSource(text[:end])), text[end:]
+}
 
 // A short product name may occur inside a fresh invitation. Look for an
 // authored activation verb plus a destination within the same sentence.
@@ -922,12 +996,31 @@ var jobContact = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?|(?:на)
 // A service named as a duty or qualification describes the position.
 // Do not use the shared service noun to infer a new seller. An explicit
 // sale, invitation or separate contact is still screened on its own.
-var dutyLabel = regexp.MustCompile(`(?i)^(?:(?:ваш[аи]|тво[ия]|основные|должностные|рабочие|наши|необходимые) )?(?:` +
+const dutyPattern = `(?:(?:ваш[аи]|тво[ия]|основные|должностные|рабочие|наши|необходимые) )?(?:` +
 	`обязанност[ьи]|задач[аи]|требовани[ея]|навыки|функции|опыт|умение|знание|` +
 	`(?:что )?(?:нужно|надо|необходимо|предстоит|прид[её]тся|нужно будет) (?:делать|уметь|знать)|` +
 	`(?:нужен|требуется|необходим|желателен|приветствуется) (?:опыт|навык)|` +
 	`(?:от вас|от тебя) (?:нужно|требуется|требуются)|в (?:обязанности|задачи) вход[ия]т|работа (?:заключается в|[-–—:])` +
-	`)(?:$|[^\pL])`)
+	`)(?:$|[^\pL])`
+
+var dutyLabel = regexp.MustCompile(`(?i)^` + dutyPattern)
+var dutySection = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_])(` + dutyPattern + `)`)
+
+// An attributed vacancy may introduce its duties on the same line as
+// the hiring statement. Check the duty clause on its own, without the
+// preceding employer verb, payment terms or reporting introduction.
+func beginsDutySection(line string) bool {
+	if !strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	text := reportSource(line)
+	for _, match := range dutySection.FindAllStringSubmatchIndex(text, -1) {
+		if dutyDescription(text[match[2]:]) {
+			return true
+		}
+	}
+	return false
+}
 
 func vacancyDuty(s string) bool {
 	return dutyLabel.MatchString(s) && dutyDescription(s)
@@ -1071,12 +1164,8 @@ func startsDutyOffer(sentence, following string) bool {
 	terms := following
 	priced := false
 	for following != "" {
-		end := len(following)
-		if sep := sentenceEnd.FindStringIndex(following); sep != nil {
-			end = sep[1]
-		}
-		term := detection.TrimOfferDecoration(reportSource(following[:end]))
-		following = following[end:]
+		term, next := nextReportTerm(following)
+		following = next
 		if vpn {
 			if detection.IsVPNPlanDetail(term) {
 				continue
@@ -1222,8 +1311,8 @@ func (p *reportedPassage) prefix(sentence string) int {
 	// UTF-16 offsets when only some list items belong to the citation.
 	if p.jobDetails {
 		s := detection.TrimOfferDecoration(reportSource(sentence))
-		if vacancyDuty(s) {
-			p.duties = strings.ContainsAny(sentence, "\r\n")
+		if beginsDutySection(sentence) {
+			p.duties = true
 			p.markedDuties = false
 		} else {
 			// Items like "Работа с клиентами" are still part of the list.

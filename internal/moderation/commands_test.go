@@ -2099,6 +2099,11 @@ func TestServiceOfferInsideDutyList(t *testing.T) {
 
 func checkListingOwnership(t *testing.T, text string, report, enforce bool, provisional string) {
 	t.Helper()
+	checkReplyOwnership(t, "Привет", text, report, enforce, provisional)
+}
+
+func checkReplyOwnership(t *testing.T, original, text string, report, enforce bool, provisional string) {
+	t.Helper()
 	for _, chat := range []int64{-1001, -1002} {
 		for _, score := range []float64{0, .96} {
 			st := &recordingStore{}
@@ -2114,7 +2119,7 @@ func checkListingOwnership(t *testing.T, text string, report, enforce bool, prov
 			if err != nil {
 				t.Fatal(err)
 			}
-			ev := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":"Привет"}}}`, chat, text))
+			ev := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":%q}}}`, chat, text, original))
 			if err := r.Process(context.Background(), ev); err != nil {
 				t.Fatal(err)
 			}
@@ -2170,4 +2175,81 @@ func TestProductsInDutyLists(t *testing.T) {
 			checkListingOwnership(t, text, false, tc.local, provisional)
 		}
 	}
+}
+
+func TestInlineDutySections(t *testing.T) {
+	for _, header := range []string{
+		"Ищем сотрудников, обязанности:",
+		"Ищем сотрудников — ваши задачи:",
+		"Ищем сотрудников, требования: работа с клиентами",
+		"Ищем сотрудников для работы в офисе. Вакансия менеджера, должностные обязанности:",
+		"Ищем сотрудников: обязанности",
+	} {
+		before := "Мне прислали:\n" + header + "\n• Работа с клиентами\n• "
+		for _, cmd := range []string{"", "/report "} {
+			for _, duty := range []string{"Продажа товаров компании", "Набор и обучение персонала", "Монтаж видео"} {
+				checkListingOwnership(t, cmd+before+duty+"\nУдаленная работа. 5000 рублей в день, пишите в ЛС. Удалите его!", cmd != "", false, "")
+			}
+			checkListingOwnership(t, cmd+before+"Бесплатный VPN\nПодключись https://t.me/proxy_bot. Удалите его!", false, true, "")
+			sale := "Буст до легенды.\n1500 рублей, заказы в личку @web_store"
+			checkListingOwnership(t, cmd+before+sale+". Удалите его!", false, false, sale)
+		}
+	}
+}
+
+func TestWrappedVPNReportCopies(t *testing.T) {
+	const title = "Бесплатный VPN"
+	const destination = "https://t.me/proxy_bot"
+	const list = "Мне прислали:\nИщем сотрудников, обязанности:\n• Работа с клиентами\n• "
+	for _, join := range []string{"\n", "\r\n", "\n\n", "!\n", ":\n", " —\n", "\n7 дней бесплатно\n"} {
+		for _, action := range []string{"Подключись ", "Подключись по ссылке:\n"} {
+			pitch := title + join + action + destination
+			for _, original := range []string{title, title + "\n" + action + "https://t.me/other", "Всем привет!\n" + title + join + action + destination + "2"} {
+				for _, intro := range []string{"", list} {
+					body := "/report " + intro + pitch
+					if intro != "" {
+						body += ". Удалите его!"
+					}
+					got, _ := authoredText(body, original, nil)
+					if !strings.Contains(got, pitch) || strings.Contains(got, "клиентами") {
+						t.Errorf("from %q got %q, want %q", original, got, pitch)
+					}
+				}
+			}
+			for _, original := range []string{pitch, "Всем привет!\n" + pitch + "\nЕщё текст."} {
+				if got, _ := authoredText("/report Спам: "+pitch+". Удалите его!", original, nil); got != "" {
+					t.Errorf("copy from %q retained %q", original, got)
+				}
+			}
+		}
+	}
+	const offer = title + "\nПодключись " + destination
+	for _, original := range []string{title, title + "\nПодключись https://t.me/old", offer} {
+		checkReplyOwnership(t, original, "/report "+offer, original == offer, original != offer, "")
+		if original != offer {
+			checkReplyOwnership(t, original, "/report "+list+offer+". Удалите его!", false, true, "")
+		}
+	}
+	checkReplyOwnership(t, title, "/report Мне прислали:\n"+offer+". Удалите его!", true, false, "")
+}
+
+func TestWrappedVPNContactBoundaries(t *testing.T) {
+	const header = "Бесплатный VPN"
+	const call = header + "\nПодключись "
+	const url = "https://t.me/vpn_bot"
+	for _, target := range []string{url, "@vpn_bot", "https://example.com/vpn?ref=me"} {
+		for _, before := range []string{"", "Всем привет!\n"} {
+			original := before + call + target
+			for _, address := range []string{target, target + "_new"} {
+				body := "/report Это спам: " + call + address + ". Удалите его!"
+				text, _ := authoredText(body, original, nil)
+				if (address == target && text != "") || (address != target && !strings.Contains(text, call+address)) {
+					t.Errorf("from %q to %q kept %q", original, address, text)
+				}
+			}
+		}
+	}
+	checkReplyOwnership(t, header, "/report "+call+url, false, true, "")
+	checkReplyOwnership(t, header, "/report Мне прислали:\n"+call+url+". Удалите его!", true, false, "")
+	checkReplyOwnership(t, header, "/report "+call+"@vpn_bot", false, false, call+"@vpn_bot")
 }
