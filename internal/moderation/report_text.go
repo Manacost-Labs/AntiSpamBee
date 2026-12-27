@@ -218,15 +218,22 @@ func startsReportExcerpt(before string) bool {
 // A contact can occupy a whole sentence in both messages. Preserve it
 // when the preceding text supplies the product or service in the reply.
 func contactOfNewOffer(before, part string) bool {
-	words := strings.Fields(part)
-	if n := len(words); n > 0 && singleDestination.MatchString(words[n-1]) {
-		part = strings.Join(words[:n-1], " ")
-	}
-	if !reportedDestination.MatchString(part) && !recruiterCaption.MatchString(part) {
+	if !(sellerVoice.MatchString(before) || saleLabel.MatchString(before) || hiringVoice.MatchString(before) ||
+		detection.HasServiceVerb(before) || reportVPN.MatchString(before)) {
 		return false
 	}
-	return sellerVoice.MatchString(before) || saleLabel.MatchString(before) || hiringVoice.MatchString(before) ||
-		detection.HasServiceVerb(before) || reportVPN.MatchString(before)
+	// The contact instructions themselves need not use any particular
+	// wording. A destination without its own product belongs to the
+	// preceding offer, even when the source has the same contact line.
+	label := invitationHandle.ReplaceAllString(messageURLPattern.ReplaceAllString(part, ""), "")
+	instruction := reportContact.FindStringIndex(label)
+	if label != part && (instruction != nil && instruction[0] == 0 || !reportJob.MatchString(label)) &&
+		!reportVPN.MatchString(label) && !reportAccount.MatchString(label) &&
+		!detection.HasServiceSubject(label) && !hiringVoice.MatchString(label) {
+		return true
+	}
+	label = strings.TrimSpace(label)
+	return reportedDestination.MatchString(label) || recruiterCaption.MatchString(label)
 }
 
 // A destination can sit between the heading and the payment terms.
@@ -248,26 +255,30 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 	for _, contact := range offerContacts(reply) {
 		j := contact.index
 		var best offerContact
-		size := 0
+		size, stop := 0, 0
 		for _, candidate := range old {
-			i := candidate.index
-			n := 0
-			for i-n > candidate.first && j-n > contact.first && strings.EqualFold(source[i-n-1], reply[j-n-1]) {
-				n++
-			}
-			if n > size || (n == size && source[i] == reply[j]) {
-				best, size = candidate, n
+			// A poster can leave out the contact instructions but keep
+			// or replace the address. Match back from the reply contact
+			// to the corresponding passage before the source contact.
+			for i := candidate.index; i >= candidate.first+max(size, 2); i-- {
+				n := 0
+				for i-n > candidate.first && j-n > contact.first && strings.EqualFold(source[i-n-1], reply[j-n-1]) {
+					n++
+				}
+				if n > size || (n == size && i == candidate.index && source[i] == reply[j]) {
+					best, size, stop = candidate, n, i
+				}
 			}
 		}
 		if size < 2 {
 			continue
 		}
-		start := best.index - size
+		start := stop - size
 		lo := offsets[positions[j-size]]
 		// A shared contact instruction such as "по ссылке" or "пишите
 		// в ЛС" does not make an unrelated pitch a quotation.
-		if (start > best.first && !startsReportExcerpt(text[:lo])) ||
-			contactOfNewOffer(text[:lo], strings.Join(source[start:best.index], " ")) {
+		if ((start > best.first || stop < best.index) && !startsReportExcerpt(text[:lo])) ||
+			contactOfNewOffer(text[:lo], strings.Join(reply[j-size:j+1], " ")) {
 			continue
 		}
 		end, last := best.index+1, j
@@ -276,7 +287,7 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			last++
 		}
 		if sameDestinations([]string{source[best.index]}, []string{reply[j]}) {
-			add(strings.Join(source[start:end], " "))
+			add(strings.Join(reply[j-size:last+1], " "))
 			continue
 		}
 		address := offsets[positions[j]]
@@ -288,7 +299,7 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 		}
 		if evidenceDestination(text[address:], true) ||
 			(strings.HasPrefix(reply[j], "@") && moderatorRequest(afterContact) && !sellerVoice.MatchString(afterContact)) {
-			add(strings.Join(source[start:best.index], " "))
+			add(strings.Join(source[start:stop], " "))
 			continue
 		}
 		hi := offsets[positions[last]+len(reply[last])]
@@ -299,6 +310,32 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 		}
 	}
 	return keep, shared
+}
+
+// A reporter may omit just an address or the entire contact instruction.
+// Compare contiguous runs of complete words. Keep the longest excerpt
+// ending at a contact sentence or the end of the post, and separately
+// a longer cut before the contact. Only the latter needs an additional
+// end-boundary check in the reply. One row of match lengths is enough.
+func reportExcerpts(source, reply []string, contacts map[int]bool, lastContact int) (complete, cut []string) {
+	lengths := make([]int, len(reply)+1)
+	for i, word := range source {
+		boundary := contacts[i+1] || i+1 == len(source)
+		for j := len(reply); j > 0; j-- {
+			if !strings.EqualFold(word, reply[j-1]) {
+				lengths[j] = 0
+				continue
+			}
+			n := lengths[j-1] + 1
+			lengths[j] = n
+			if boundary && n > len(complete) {
+				complete = source[i+1-n : i+1]
+			} else if !boundary && i+1 < lastContact && n > len(cut) {
+				cut = source[i+1-n : i+1]
+			}
+		}
+	}
+	return complete, cut
 }
 
 // A copy can be surrounded by free-form comments. Match the intact
@@ -345,22 +382,9 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	// contact sentence. The reporter may leave out both a greeting
 	// and a signature. Avoid treating an arbitrary middle phrase as
 	// a copy, especially a price shared by different offers.
-	reply := strings.Fields(view)
-	var redacted, longest []string
-	matchExcerpt := func() {
-		for i := range reply {
-			n := 0
-			for n <= i && n < len(redacted) && strings.EqualFold(reply[i-n], redacted[len(redacted)-1-n]) {
-				n++
-			}
-			if n > len(longest) {
-				longest = redacted[len(redacted)-n:]
-			}
-			if len(longest) == len(redacted) {
-				return
-			}
-		}
-	}
+	var redacted []string
+	contacts := make(map[int]bool)
+	lastContact := 0
 	keep, shared := alignReportContacts(original, text, view, offsets, add)
 	paired := make(map[string]bool)
 	var previous string
@@ -373,7 +397,10 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		terms := slices.DeleteFunc(words, singleDestination.MatchString)
 		redacted = append(redacted, terms...)
 		if len(terms) < len(words) {
-			matchExcerpt()
+			lastContact = len(redacted)
+			contacts[lastContact] = true
+		} else if reportContact.MatchString(dest) {
+			lastContact = len(redacted)
 		}
 		if previous != "" && singleDestination.MatchString(dest) {
 			paired[previous] = true
@@ -384,7 +411,12 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		previous = dest
 	}
 	add(previous)
-	matchExcerpt()
+	longest, cut := reportExcerpts(redacted, strings.Fields(view), contacts, lastContact)
+	var cropped string
+	if len(cut) >= 2 && len(cut) > len(longest) {
+		cropped = strings.Join(cut, " ")
+		add(cropped)
+	}
 	var excerpt string
 	if len(longest) >= 2 {
 		part := strings.Join(longest, " ")
@@ -421,7 +453,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		// Dropping an introduction only makes sense at the start of
 		// a reported passage. Two different offers can end with the
 		// same price, hours or contact instruction.
-		if source == excerpt && !startsReportExcerpt(before) {
+		if (source == excerpt || source == cropped) && !startsReportExcerpt(before) {
 			continue
 		}
 		urls := extractURLs(source)
@@ -437,6 +469,23 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		if contactOfNewOffer(lead, source) ||
 			((reportedTerms.MatchString(source) || reportedPrice.MatchString(source)) && hiringVoice.MatchString(lead)) {
 			continue
+		}
+		if source == cropped {
+			// A partial quotation must end at a real boundary in the
+			// reply. Never cut the product off changed terms or links.
+			tail, next := nextReportTerm(after)
+			if tail != "" && !reportNarrative(tail) && !reportPrefix.MatchString(tail) {
+				continue
+			}
+			// A contact can follow a sentence break. A new recruiter's
+			// address completes the pitch even when its wording changed.
+			if tail == "" {
+				line, _ := nextReportTerm(next)
+				if line != "" && (recruitingStaff.MatchString(line) || !reportNarrative(line)) &&
+					contactOfNewOffer(fragment, line) && !proofLabel.MatchString(line) {
+					continue
+				}
+			}
 		}
 		// In a copied vacancy a replacement mention can be addressed
 		// to staff. Only an explicit speaker change resolves ownership.

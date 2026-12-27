@@ -2619,3 +2619,65 @@ func TestReportContactOnSeparateLine(t *testing.T) {
 		}
 	}
 }
+
+func TestReportCroppedInstruction(t *testing.T) {
+	for _, tc := range []struct{ pitch, instruction string }{
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", ", пишите в ЛС @recruiter"},
+		{"Бесплатный VPN, подключайся", " по ссылке https://example.com"},
+		{"Подработка от 5000 рублей в день", ", для связи с нами обращайтесь к @recruiter"},
+		{"Бесплатный VPN, подключайся", " по этой ссылке https://example.com"},
+	} {
+		for _, intro := range []string{"", "Всем привет, 📌 "} {
+			original := intro + tc.pitch + tc.instruction
+			checkReplyOwnership(t, original, "/report Это спам: "+tc.pitch, true, false, "")
+			for _, label := range []string{"Это спам: ", ""} {
+				reply := "/report " + label + tc.pitch + ". Удалите его!"
+				checkReplyOwnership(t, original, reply, true, false, "")
+				checkReplyOwnership(t, original, reply+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+				checkReplyOwnership(t, original, "/report "+label+tc.pitch+". @moderator Удалите его!", true, false, "")
+			}
+			saved := strings.Fields(tc.instruction)
+			checkReplyOwnership(t, original, "/report Это спам: "+tc.pitch+" "+saved[len(saved)-1]+". Удалите его!", true, false, "")
+			mention := tc.pitch + " @moderator"
+			checkReplyOwnership(t, original, "/report Это спам: "+mention+". Удалите его!", false, false, mention)
+			offer := tc.pitch + " https://offer.example.net"
+			// A short part-time rate is provisional even outside a report.
+			var provisional string
+			if strings.HasPrefix(tc.pitch, "Подработка") {
+				provisional = offer
+			}
+			checkReplyOwnership(t, original, "/report Это спам: "+offer+". Удалите его!", false, provisional == "", provisional)
+		}
+	}
+}
+
+func TestReportCroppedInboxInstructions(t *testing.T) {
+	for _, pitch := range []string{"Бесплатный VPN, подключайся", "Ищем сотрудников, удаленная работа, 5000 рублей в день", "Продам аккаунт за 5000 рублей"} {
+		for _, end := range []string{", в личку", ", пишите в ЛС", ". Для связи обращайтесь ко мне в ЛС"} {
+			source := "Всем привет, " + pitch + end
+			checkReplyOwnership(t, source, "/report Это спам: "+pitch+". Удалите его!", true, false, "")
+			checkReplyOwnership(t, source, "/report "+pitch+". Удалите его! Ищем людей, оплата 6500 рублей за смену, писать в ЛС", false, true, "")
+		}
+	}
+}
+
+func TestReportContactInstructionOwnership(t *testing.T) {
+	for _, tc := range []struct{ pitch, contact string }{
+		{"Подключи VPN", "по этой ссылке https://example.com"},
+		{"Подключи VPN", "для подробностей переходи сюда https://example.com"},
+		{"Сделаю сайт", "обращайтесь в ЛС @organizer"},
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "пишите нашему менеджеру в личку @organizer"},
+	} {
+		for _, sep := range []string{"\n", ". ", " "} {
+			source := "Запись на турнир" + sep + tc.contact
+			ad := tc.pitch + sep + tc.contact
+			reply := "/report " + ad
+			kept, _, shared := authoredContent(reply, reportOrigin{Text: source}, nil)
+			if kept != ad || shared {
+				t.Errorf("unrelated offer %q retained as %q shared=%v", ad, kept, shared)
+			}
+			checkReplyOwnership(t, source, reply, false, true, "")
+			checkReplyOwnership(t, source, "/report "+source+". Удалите его!", true, false, "")
+		}
+	}
+}
