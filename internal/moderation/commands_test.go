@@ -1839,6 +1839,18 @@ func TestReportedListingOwnership(t *testing.T) {
 	const vpn = "Не работает Telegram?\nБесплатный VPN на месяц\nПодключайся https://t.me/proxy_bot"
 	for _, listing := range []string{
 		remote, vpn,
+		"Не работает Telegram?\n1) Скоростной VPN за 99₽/месяц\nПодключись https://example.com",
+		"Не работает Telegram?\n1. Быстрый и надёжный VPN за 99₽/месяц\nПодключись https://example.com",
+		"Не работает Telegram?\n1️⃣ Премиум VPN за 99₽/месяц\nПодключись https://example.com",
+		"Не работает Telegram?\n− Быстрый VPN за 99₽/месяц\n→ Подключись @proxy_bot",
+		"Ищем сотрудников. Удаленная работа. Требуются только телефон и интернет. 6500 рублей за час, пишите в ЛС",
+		"Ищем сотрудников. Предлагаем обучение. 5000 рублей в день. Пишите в ЛС",
+		"Ищем сотрудников. Требуются права. Оплата 5000 рублей. Пишите в ЛС",
+		"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся https://t.me/proxy_bot",
+		"Не работает Telegram?\n– Бесплатный VPN\n* Подключись @proxy_bot",
+		"Ищем сотрудников. Требуются только телефон и интернет. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Требуются права категории B. Приветствуется опыт. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Удаленная работа. Ищем сотрудников. Требуются только телефон и интернет. 5000 рублей в день, пишите в ЛС",
 		"Не работает Telegram?\n⚡️ Быстрый VPN за 99₽/месяц\nПодключайся https://t.me/proxy_bot",
 		"Не работает Telegram?\n🧑‍💻 Бесплатный VPN\n⚡️ Подключись 👉🏻 https://example.com",
 		"Ищем сотрудников. Возраст от 18 лет. Удаленная работа. 5000 рублей в день, пишите в ЛС",
@@ -1945,6 +1957,12 @@ func TestJobEvidenceDoesNotAbsorbNewOffers(t *testing.T) {
 			"Играй в казино. Бонус за депозит https://example.com",
 			"Разработаю сайт. Оплата 7000 рублей. Пишите в ЛС @web_store",
 			"Предлагаем обучение игре. 6500 рублей за час. Пишите в ЛС @web_store",
+			"Буст до легенды. 1500 рублей, заказы в личку @web_store",
+			"Предлагаем обучение игре. 6500 рублей за час, пишите в ЛС @web_store",
+			"Монтаж видео. 5000 рублей, пишите в ЛС @web_store",
+			"Монтаж видео. Оплата 5000 рублей. Пишите в ЛС @web_store",
+			"Предлагаем обучение игре. 6500 рублей в день, пишите в ЛС @web_store",
+			"Индивидуальные занятия. 1500 рублей за час, пишите в ЛС",
 			"Разовый курс. 6500 рублей. Пишите в ЛС @web_store",
 			"Быстрый VPN за 99₽/месяц. Подключись @proxy_bot",
 			"Сделаю сайт. Оплата 6500 рублей. Пишите в ЛС @web_store",
@@ -1987,6 +2005,38 @@ func TestReportKeepsDestinationsAfterDecoratedQuotes(t *testing.T) {
 			kept, links := authoredText(before+independent, "Привет", entities)
 			if kept != independent || len(links) != 1 || links[0] != entities[1] {
 				t.Errorf("destinations: %q, got %q and %v", before, kept, links)
+			}
+		}
+	}
+}
+
+func TestIndependentServiceAfterVacancy(t *testing.T) {
+	for _, pitch := range []string{
+		"Буст до легенды. 1500 рублей, заказы в личку @web_store",
+		"Предлагаем обучение игре. 6500 рублей за час, пишите в ЛС @web_store",
+	} {
+		for _, prefix := range []string{"", "/report "} {
+			for _, chat := range []int64{-1001, -1002} {
+				st, cmd := &recordingStore{}, &commandStoreStub{}
+				model := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, .96, .96, 1)}
+				p, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(),
+					WithContentAnalyzer(model, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, model),
+					WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := NewCommandRouter(cmd, &commandTelegramStub{}, p, 501, "AntiSpamBeeBot")
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := prefix + "Мне прислали:\nИщем сотрудников. " + pitch + ". Удалите его!"
+				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":"Привет"}}}`, chat, text))
+				if err = r.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				if cmd.reportedUser != 0 || reportSource(model.input.Message.Text) != pitch || !hasAction(st.outcome, ActionDeleteMessage) {
+					t.Errorf("chat=%d retained service %q, reported=%d decision=%s", chat, model.input.Message.Text, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
+				}
 			}
 		}
 	}

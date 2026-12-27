@@ -920,7 +920,7 @@ var jobContact = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?|(?:на)
 	`) (?:к нам |ко мне |мне |нам )?(?:` + inbox + `|` + salesHandle + `)(?:$|[, ]+)`)
 
 func jobDetail(s string) bool {
-	if ownTrade.MatchString(s) || saleLabel.MatchString(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) {
+	if detection.HasServiceSubject(s) || ownTrade.MatchString(s) || saleLabel.MatchString(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) {
 		return false
 	}
 	term := !sellerVoice.MatchString(s) && (reportJob.MatchString(s) || jobCondition.MatchString(s))
@@ -952,21 +952,34 @@ var otherPitch = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
 	`курс(?:ы|а|ов)?|казино|депозит\pL*|крипт\pL*|инвест\pL*|займ\pL*|кредит\pL*|розыгрыш\pL*|регистрируй\pL*|играй\pL*` +
 	`)(?:$|[^\pL])`)
 
-// Only the surrounding vacancy can disambiguate "предлагаем" (for
-// example, employer-provided training). A first-person seller, contact
-// or independently actionable offer still starts a separate passage.
-var employerOffer = regexp.MustCompile(`(?i)^предлагаем\s+`)
+// A requirement for equipment and an employer-provided benefit can
+// both use words found in fresh offers. Check the hiring subject before
+// treating the verb on its own as a speaker change.
+var employerTerm = regexp.MustCompile(`(?i)^(?:предлагаем|требуются|требуется)\s+`)
 
 func possibleQualification(sentence string) bool {
 	s := detection.TrimOfferDecoration(reportSource(sentence))
 	if newSpeaker.MatchString(s) || speakerChange.MatchString(s) || reportNarrative(s) ||
 		reportContact.MatchString(s) || strings.Contains(s, "@") || messageURLPattern.MatchString(s) ||
-		otherPitch.MatchString(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) ||
-		sellerVoice.MatchString(employerOffer.ReplaceAllString(s, "")) || saleLabel.MatchString(s) || hiringVoice.MatchString(s) {
+		otherPitch.MatchString(s) || detection.HasServiceSubject(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) ||
+		sellerVoice.MatchString(employerTerm.ReplaceAllString(s, "")) || saleLabel.MatchString(s) || hiringVoice.MatchString(s) {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: s})
 	return signalScore(signal) == 0
+}
+
+// Decide on the entire prospective continuation. A service name
+// with its own price and destination is a separate pitch even when
+// none of its sentences would trigger a detector in isolation.
+func resumesVacancy(gap, next string) bool {
+	s := detection.TrimOfferDecoration(reportSource(next))
+	if attributedPrefix(next) != 0 || !(hiringVoice.MatchString(s) || reportJob.MatchString(s) ||
+		jobCondition.MatchString(s) || jobRate.MatchString(s)) {
+		return false
+	}
+	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: gap + next})
+	return signalScore(signal) < .9 || jobSignal(signal)
 }
 
 func (p reportedPassage) continues(sentence string) bool {
@@ -1025,7 +1038,7 @@ func (p *reportedPassage) prefix(sentence string) int {
 		!sellerVoice.MatchString(sentence) && !saleLabel.MatchString(sentence) &&
 		!speakerChange.MatchString(sentence) && !reportNarrative(networkBlocked.ReplaceAllString(sentence, " ")) {
 		question := questionLead(sentence)
-		if (p.lead.vpn && (activationLead(sentence) || detection.IsVPNHeading(reportSource(sentence)) ||
+		if (p.lead.vpn && (detection.TrimOfferDecoration(sentence) == "" || activationLead(sentence) || detection.IsVPNHeading(reportSource(sentence)) ||
 			detection.IsVPNPlanDetail(sentence))) ||
 			(question && !reportVPN.MatchString(sentence) &&
 				(p.lead.job && !reportAccount.MatchString(sentence) || p.lead.account && !reportJob.MatchString(sentence))) {
@@ -1117,14 +1130,11 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 			return
 		}
 		if pending >= 0 {
-			// A bare address or price cannot close the gap. If the next sentence
+			// A bare address cannot close the gap. If the next sentence
 			// does not resume the vacancy, preserve the intervening text
 			// and evaluate the new passage with its own destination.
 			gap := text[pending:start]
-			s := detection.TrimOfferDecoration(reportSource(sentence[:prefix]))
-			if prefix > 0 && attributedPrefix(sentence) == 0 &&
-				(hiringVoice.MatchString(s) || reportJob.MatchString(s) || jobCondition.MatchString(s) ||
-					(jobRate.MatchString(s) && reportContact.MatchString(s))) {
+			if prefix > 0 && resumesVacancy(gap, sentence[:prefix]) {
 				visit(gap, pendingOffset, len(gap))
 			} else {
 				visit(gap, pendingOffset, 0)

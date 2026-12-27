@@ -224,14 +224,25 @@ func RemovalRequests(text string) [][]int {
 
 var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 
+var listNumber = regexp.MustCompile(`^[0-9]{1,2}(?:[.)](?:[\s\p{Z}]+|$)|\x{fe0f}?\x{20e3})`)
+
 // TrimOfferDecoration returns a comparison view only. Emoji sequences
 // can include modifiers, variation selectors and joiners. Keep the
 // original string for Telegram offsets, links and evidence.
 func TrimOfferDecoration(s string) string {
-	return strings.TrimLeftFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) ||
-			r == '\ufe0e' || r == '\ufe0f' || r == '\u200d' || r == '\u200b' || r == '\ufeff'
-	})
+	s = strings.TrimLeftFunc(s, offerMarker)
+	if number := listNumber.FindString(s); number != "" {
+		s = strings.TrimLeftFunc(s[len(number):], offerMarker)
+	}
+	return s
+}
+
+// Never strip quotation marks, '>' or '@'.
+func offerMarker(r rune) bool {
+	return unicode.IsSpace(r) || unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) ||
+		unicode.Is(unicode.Pd, r) || (unicode.Is(unicode.Sm, r) && r != '>' && r != '<') ||
+		strings.ContainsRune("•·‧*⁕⁌⁍", r) ||
+		r == '\ufe0e' || r == '\ufe0f' || r == '\u200d' || r == '\u200b' || r == '\ufeff'
 }
 
 // A short product heading may be followed by the activation and its
@@ -239,7 +250,9 @@ func TrimOfferDecoration(s string) string {
 // invitation. A support question, a testimonial or an unrelated object
 // ("подключись к турниру") cannot provide the missing product.
 // A brand or plan can follow the product name.
-var vpnHeading = regexp.MustCompile(`(?i)^(?:(?:наш|бесплатный|быстрый|стабильный|безлимитный|над[её]жный|free)\s+)*(?:vpn|впн)(?:$|[^\pL\pN_])`)
+// Short adjective phrases can describe a plan. The heading alone
+// never establishes a pitch. A separate activation and target must follow.
+var vpnHeading = regexp.MustCompile(`(?i)^(?:(?:наш|премиум|free|[\pL-]{2,}(?:ый|ой|ий)(?:\s+и)?)\s+){0,4}(?:vpn|впн)(?:$|[^\pL\pN_])`)
 
 // IsVPNHeading defines the product boundary for both explicit invitations
 // and reported speech. Neither a brand nor a line break changes ownership.
@@ -275,7 +288,7 @@ var vpnPlanDetail = regexp.MustCompile(`(?i)^(?:без (?:рекламы|лим�
 var activationTarget = regexp.MustCompile(`(?i)^(?:(?:здесь|сейчас|по ссылке|по ссылке ниже|через бота|к нему|в боте|по адресу)\s+)*(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
 
 func directedActivation(value string) bool {
-	fields := strings.Fields(TrimOfferDecoration(strings.TrimLeft(value, " \t—–-")))
+	fields := strings.Fields(TrimOfferDecoration(value))
 	if len(fields) < 2 || !vpnInvitation(normalize(fields[0])) {
 		return false
 	}
@@ -298,7 +311,8 @@ func vpnInvitationSentences(raw string) (invitation, paidActivation bool) {
 			continue
 		}
 		start = end[1]
-		if clause == "" {
+		// The period in a numbered item can look like a sentence end.
+		if clause == "" || (strings.HasPrefix(separator, ".") && TrimOfferDecoration(clause+separator) == "") {
 			continue
 		}
 		question := separator == "?"
@@ -367,6 +381,14 @@ func explicitVPNPitch(text string) bool {
 	return vpnInvitation(text) || containsAny(text, "забудь про блокировки", "зачем платить", "хватит платить", "сливать деньги", "летает telegram", "только у нас", "летают все соц", "работают все соц")
 }
 
+// HasServiceSubject identifies a separate product in a possible
+// continuation of a vacancy. A topic alone never authorizes action.
+func HasServiceSubject(value string) bool {
+	return containsAny(normalize(value), "буст до легенды", "буст рейтинга", "буст аккаунта",
+		"подниму рейтинг", "тренировки по", "смонтирую", "монтаж видео", "сделаю монтаж",
+		"индивидуальные занятия", "предлагаем обучение игре")
+}
+
 // Each new match is provisional. The model must independently support
 // advertising in this message. Never use a price or a bare handle alone.
 func offeredDeal(raw string, linked bool) string {
@@ -397,7 +419,7 @@ func offeredDeal(raw string, linked bool) string {
 		(contact && containsAny(text, "hiring now", "work from home", "working from home") && containsAny(text, "earn", "daily pay") && compactOfferPricePattern.MatchString(raw)) {
 		return ReasonInformalJobOffer
 	}
-	if contact && price && containsAny(text, "буст до легенды", "буст рейтинга", "буст аккаунта", "подниму рейтинг", "тренировки по", "смонтирую", "монтаж видео", "сделаю монтаж", "индивидуальные занятия") {
+	if contact && price && HasServiceSubject(raw) {
 		return ReasonServiceOffer
 	}
 	if contact && containsOfferToken(text, "продам", "продаю", "продаем", "оформлю") && containsAny(text, "telegram premium", "телеграм премиум", "тг премиум", "подписку на", "подписки на") {
