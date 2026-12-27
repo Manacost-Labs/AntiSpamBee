@@ -945,15 +945,11 @@ func dutyDescription(s string) bool {
 		(reportContact.MatchString(s) && detection.HasServiceSubject(s)) {
 		return false
 	}
-	// The noun "набор" can name a task in a staffing job. It is
-	// also used to open a new listing with pay or contact details.
-	if staffDuty.MatchString(s) {
-		return true
-	}
-	return !sellerVoice.MatchString(requiredEquipment.ReplaceAllString(s, "")) && !saleLabel.MatchString(s)
+	// A noun such as "продажа" or "набор" names a task just as
+	// "монтаж" does. Check its terms before assigning it to a seller.
+	return !sellerVoice.MatchString(requiredEquipment.ReplaceAllString(s, ""))
 }
 
-var staffDuty = regexp.MustCompile(`(?i)^набор (?:новых )?(?:сотрудников|персонала|клиентов|менеджеров|курьеров)$`)
 var requiredEquipment = regexp.MustCompile(`(?i)^требуются (?:только )?(?:телефон|ноутбук|смартфон|компьютер|интернет)(?:$|[^\pL])`)
 
 const commercialAction = `оформлю|смонтирую|пополняю|пополню|подниму|закажи\pL*|регистрируй\pL*|играй\pL*`
@@ -1049,6 +1045,82 @@ func (p reportedPassage) dutyItem(sentence, s string) bool {
 	return markedDuty(sentence) || (!p.markedDuties && strings.ContainsAny(sentence, "\r\n"))
 }
 
+// Bind order instructions to the start of the clause, after a price
+// if present. "Принимать заказы в магазине" describes a job, whereas
+// "Заказы в личку" directs customers to the seller.
+var customerOrder = regexp.MustCompile(`(?i)^(?:закажи(?:те)?|заказывай(?:те)?|заказать|купить|покупай(?:те)?|` +
+	`принима(?:ю|ем) заказы|(?:для|по поводу|для оформления) заказ(?:а|ов)|по заказам|заказы?)(?:$|[^\pL])`)
+var customerPrice = regexp.MustCompile(`(?i)^(?:цена|стоимость|прайс|тариф)[: —–-]+` + salesPrice + `(?:$|[^\pL\pN])`)
+var productPrice = regexp.MustCompile(`(?i)^` + salesPrice + `(?:$|[ ,:;—–-]+)`)
+
+// Check the terms attached to a prospective product heading before
+// masking it. Only follow adjacent plan or price lines. Another duty,
+// hiring condition or speaker ends the lookahead. An employer's wage
+// and request for replies do not on their own establish customer orders.
+func startsDutyOffer(sentence, following string) bool {
+	heading := detection.TrimOfferDecoration(reportSource(sentence))
+	if !dutyDescription(heading) || dutyLabel.MatchString(heading) {
+		return false
+	}
+	vpn := detection.IsVPNHeading(heading)
+	service := detection.HasServiceSubject(heading)
+	sale := saleLabel.MatchString(heading)
+	if !vpn && !service && !sale {
+		return false
+	}
+	terms := following
+	priced := false
+	for following != "" {
+		end := len(following)
+		if sep := sentenceEnd.FindStringIndex(following); sep != nil {
+			end = sep[1]
+		}
+		term := detection.TrimOfferDecoration(reportSource(following[:end]))
+		following = following[end:]
+		if vpn {
+			if detection.IsVPNPlanDetail(term) {
+				continue
+			}
+			return detection.ContinuesVPNPitch(term)
+		}
+		if customerPrice.MatchString(term) {
+			return true
+		}
+		// Do not turn a wage such as "5000 рублей в день" into
+		// a product price and borrow a later recruiter contact.
+		if price := productPrice.FindStringIndex(term); price != nil {
+			priced = true
+			term = term[price[1]:]
+			if term == "" {
+				continue
+			}
+		}
+		// A second duty like "Заказы по телефону" has no
+		// transaction of its own. Require price or destination.
+		address := invitationHandle.MatchString(term) || messageURLPattern.MatchString(term)
+		if customerOrder.MatchString(term) && (priced || address) {
+			return true
+		}
+		// A seller's own price and address can complete a named
+		// service. With a generic sales or staffing duty, require
+		// independent evidence of an actual trade in that product.
+		contact := sellerContact.FindStringIndex(term)
+		if !reportedDestination.MatchString(term) && (contact == nil || contact[0] != 0) {
+			return false
+		}
+		if service && priced && address {
+			return true
+		}
+		if !sale {
+			return false
+		}
+		offer := sentence + terms[:len(terms)-len(following)]
+		signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: offer})
+		return slices.Contains(signal.ReasonCodes, detection.ReasonAccountTrade) || slices.Contains(signal.ReasonCodes, detection.ReasonSubscriptionSale)
+	}
+	return false
+}
+
 func (p reportedPassage) continues(sentence string) bool {
 	s := detection.TrimOfferDecoration(reportSource(sentence))
 	if newSpeaker.MatchString(s) {
@@ -1058,10 +1130,13 @@ func (p reportedPassage) continues(sentence string) bool {
 	// instruction. A new hiring statement, product or first-person sale
 	// is screened separately. Moderator requests delimit passages.
 	if p.jobDetails || p.lead.job {
-		if hiringVoice.MatchString(s) && !(p.duties && staffDuty.MatchString(s)) {
+		if p.dutyItem(sentence, s) {
+			return true
+		}
+		if hiringVoice.MatchString(s) {
 			return p.lead.job
 		}
-		if p.dutyItem(sentence, s) || jobDetail(s) {
+		if jobDetail(s) {
 			return true
 		}
 	}
@@ -1200,6 +1275,11 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 	pending, pendingOffset := -1, 0
 	emit := func(end int) {
 		sentence := text[start:end]
+		// A bullet can start an independent offer. Keep the entire
+		// heading and its original link offsets with the invitation.
+		if passage.duties && startsDutyOffer(sentence, text[end:]) {
+			passage = reportedPassage{}
+		}
 		before := passage
 		prefix := passage.prefix(sentence)
 		// At a change in list formatting, keep a bare service noun

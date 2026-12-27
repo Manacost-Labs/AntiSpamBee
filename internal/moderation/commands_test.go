@@ -1838,6 +1838,16 @@ func TestReportedListingOwnership(t *testing.T) {
 	const sale = "Я продаю аккаунты за 6500 рублей в ЛС"
 	const vpn = "Не работает Telegram?\nБесплатный VPN на месяц\nПодключайся https://t.me/proxy_bot"
 	for _, listing := range []string{
+		"Ищем сотрудников.\nОбязанности:\n• Продажа товаров компании\n• Заказы по телефону\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n• Монтаж видео\n• Заказы на доставку\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n• Набор и обучение персонала\n5000 рублей. Пишите в ЛС @recruiter",
+		"Ищем сотрудников.\nОбязанности:\n• Продажа товаров компании\n5000 рублей. Пишите в ЛС @recruiter",
+		"Ищем сотрудников.\nОбязанности:\n• Продажа товаров компании.\n• Принимать заказы в магазине\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n• Работа с клиентами\n• Монтаж видео\n5000 рублей в день, пишите в ЛС @recruiter",
+		"Ищем сотрудников.\nОбязанности:\n• Работа с клиентами\n• Продажа товаров компании\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n• Работа с клиентами\n• Набор и обучение персонала\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n• Продажа услуг\n• Монтаж видео\nОплата 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n• Набор новых сотрудников и обучение\n• Монтаж видео\n5000 рублей в день, пишите в ЛС",
 		"Ищем сотрудников.\nОбязанности:\n• Работа с клиентами\n• Монтаж видео\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
 		"Ищем сотрудников.\nОбязанности:\n• Работа с клиентами\n• Ведение соцсетей\n• Монтаж видео\n5000 рублей в день, пишите в ЛС",
 		"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся прямо сейчас по ссылке: https://t.me/proxy_bot ✅",
@@ -1916,36 +1926,7 @@ func TestReportedListingOwnership(t *testing.T) {
 			{"/report " + citation + ". Сделаю сайт за 6500 рублей, пишите в ЛС. Удалите его!", false, true},
 			{"/report " + citation + ". Сделаю сайт. Пишите в ЛС @web_store. Удалите его!", false, true},
 		} {
-			for _, chat := range []int64{-1001, -1002} {
-				for _, score := range []float64{0, .96} {
-					st := &recordingStore{}
-					m := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, score, .96, 1)}
-					proc, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(),
-						WithContentAnalyzer(m, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, m),
-						WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
-					if err != nil {
-						t.Fatal(err)
-					}
-					cmd := &commandStoreStub{}
-					r, err := NewCommandRouter(cmd, &commandTelegramStub{}, proc, 501, "AntiSpamBeeBot")
-					if err != nil {
-						t.Fatal(err)
-					}
-					ev := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":"Привет"}}}`, chat, tc.text))
-					if err := r.Process(context.Background(), ev); err != nil {
-						t.Fatal(err)
-					}
-					out := st.outcome
-					if (cmd.reportedUser == 19) != tc.report || hasAction(out, ActionDeleteMessage) != tc.enforce || hasAction(out, ActionBanUser) != tc.enforce {
-						t.Errorf("chat=%d score=%.2f %q report=%d decision=%s", chat, score, tc.text, cmd.reportedUser, out.Decision.AuthorizedAction)
-					}
-					for _, action := range out.Actions {
-						if action.Target.UserID != 42 || action.Target.ChatID != chat {
-							t.Errorf("wrong target %+v", action.Target)
-						}
-					}
-				}
-			}
+			checkListingOwnership(t, tc.text, tc.report, tc.enforce, "")
 		}
 	}
 }
@@ -2112,6 +2093,81 @@ func TestServiceOfferInsideDutyList(t *testing.T) {
 					t.Errorf("service %q left %q and %v", verb, kept, rest)
 				}
 			}
+		}
+	}
+}
+
+func checkListingOwnership(t *testing.T, text string, report, enforce bool, provisional string) {
+	t.Helper()
+	for _, chat := range []int64{-1001, -1002} {
+		for _, score := range []float64{0, .96} {
+			st := &recordingStore{}
+			m := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, score, .96, 1)}
+			proc, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(),
+				WithContentAnalyzer(m, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, m),
+				WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := &commandStoreStub{}
+			r, err := NewCommandRouter(cmd, &commandTelegramStub{}, proc, 501, "AntiSpamBeeBot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":"Привет"}}}`, chat, text))
+			if err := r.Process(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+			out := st.outcome
+			want := enforce || (provisional != "" && score > 0)
+			if provisional != "" && !strings.Contains(m.input.Message.Text, provisional) {
+				t.Errorf("expected model to receive %q, got %q", provisional, m.input.Message.Text)
+			}
+			if (cmd.reportedUser == 19) != report || hasAction(out, ActionDeleteMessage) != want || hasAction(out, ActionBanUser) != want {
+				t.Errorf("chat=%d score=%.2f %q report=%d decision=%s", chat, score, text, cmd.reportedUser, out.Decision.AuthorizedAction)
+			}
+			for _, action := range out.Actions {
+				if action.Target.UserID != 42 || action.Target.ChatID != chat {
+					t.Errorf("wrong target %+v", action.Target)
+				}
+			}
+		}
+	}
+}
+
+func TestProductsInDutyLists(t *testing.T) {
+	for _, tc := range []struct {
+		pitch string
+		local bool
+	}{
+		{"Бесплатный VPN\nПодключись https://t.me/proxy_bot", true},
+		{"Бесплатный VPN\nПодключись по ссылке:\nhttps://t.me/proxy_bot", true},
+		{"Буст до легенды.\n1500 рублей, заказы в личку @web_store", false},
+		{"Монтаж видео.\nЦена 1500 рублей. Для заказа пишите @web_store", false},
+		{"Буст до легенды.\n1500 рублей. Заказы: @web_store", false},
+		{"Буст до легенды.\n1500 рублей, заказ в личку @web_store", false},
+		{"Буст до легенды.\n1500 рублей. Пишите в ЛС @web_store", false},
+		{"Продажа аккаунтов.\n1500 рублей, по заказам @web_store", true},
+		{"Продажа аккаунтов.\n1500 рублей в ЛС @web_store", true},
+		{"Продажа аккаунтов.\n1500 рублей. https://example.com/store", true},
+		{"Продажа подписки ChatGPT Plus.\n1500 рублей, писать в ЛС @web_store", true},
+	} {
+		for _, cmd := range []string{"", "/report "} {
+			before := cmd + "Мне прислали:\nИщем сотрудников.\nОбязанности:\n• Работа с клиентами\n• "
+			text := before + tc.pitch + ". Удалите его!"
+			links := []messageEntity{
+				{Type: "text_link", Offset: unitsLen(before[:strings.Index(before, "Работа")]), Length: 6, URL: "https://example.com/quoted"},
+				{Type: "text_link", Offset: unitsLen(before), Length: 4, URL: "https://example.com/own"},
+			}
+			kept, rest := authoredText(text, "Привет", links)
+			if !strings.HasSuffix(reportSource(kept), reportSource(tc.pitch)) || len(rest) != 1 || rest[0] != links[1] {
+				t.Errorf("pitch %q retained %q with links %v", tc.pitch, kept, rest)
+			}
+			var provisional string
+			if !tc.local {
+				provisional = tc.pitch
+			}
+			checkListingOwnership(t, text, false, tc.local, provisional)
 		}
 	}
 }
