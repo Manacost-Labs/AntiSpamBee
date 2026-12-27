@@ -977,6 +977,7 @@ func TestReportAdjacentDestination(t *testing.T) {
 			original := intro + pitch + sep + site
 			for _, link := range []string{site, site + "/deal", site + "?ref=test", "https://offer.example.net"} {
 				body := "/report Это спам: " + pitch + sep + link + ". Удалите его!"
+				checkReplyOwnership(t, original, body, link == site, link != site, "")
 				text, _ := authoredText(body, original, nil)
 				if (link == site && text != "") || (link != site && (!strings.Contains(text, pitch) || !strings.Contains(text, link))) {
 					t.Errorf("original=%q link=%q got %q", original, link, text)
@@ -991,7 +992,13 @@ func TestReportAdjacentContact(t *testing.T) {
 	for _, dest := range []string{"@vpn_test", "https://example.com"} {
 		original := "Всем привет!\n" + pitch + "\n" + dest
 		for _, target := range []string{dest, "@another_vpn", "@vpn_test_bot", "@vpn_test_007", "@vpn_test2", "@vpn_testdemo", "https://example.com/offer"} {
-			text, _ := authoredText("/report Это спам: "+pitch+"\n"+target+". Удалите его!", original, nil)
+			body := "/report Это спам: " + pitch + "\n" + target + ". Удалите его!"
+			var provisional string
+			if target != dest && strings.HasPrefix(target, "@") {
+				provisional = pitch + "\n" + target
+			}
+			checkReplyOwnership(t, original, body, target == dest, target != dest && provisional == "", provisional)
+			text, _ := authoredText(body, original, nil)
 			if (target == dest && text != "") || (target != dest && (!strings.Contains(text, target) || !strings.Contains(text, pitch))) {
 				t.Errorf("from %s to %s retained %q", dest, target, text)
 			}

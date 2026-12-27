@@ -243,15 +243,18 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	}
 	visit(len(raw))
 	add(previous)
-	pattern, err := regexp.Compile(`(?i)` + strings.Join(alternatives, "|"))
+	// Require a complete token while choosing the alternative. If
+	// @store was extended to @store_bot, fall back to the invitation
+	// before the handle just as for a completely different contact.
+	pattern, err := regexp.Compile(`(?i)(` + strings.Join(alternatives, "|") + `)(?:$|[^\pL\pN_])`)
 	if err != nil {
 		return nil
 	}
 	var shared []prefixSpan
 	var copied bool
 	keepUntil := 0
-	for _, match := range pattern.FindAllStringIndex(view, -1) {
-		lo, hi := offsets[match[0]], offsets[match[1]]
+	for _, match := range pattern.FindAllStringSubmatchIndex(view, -1) {
+		lo, hi := offsets[match[2]], offsets[match[3]]
 		if lo < keepUntil {
 			continue
 		}
@@ -260,17 +263,8 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		if before != "" && (unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_') {
 			continue
 		}
-		next, _ := utf8.DecodeRuneInString(after)
-		// A symbol (including an emoji) separates a complete copy just
-		// like punctuation. Never infer a sale from a price or a handle
-		// somewhere else in a complaint.
-		// An underscore continues a Telegram handle just like a letter
-		// or digit. Never strip the prefix of a different destination.
-		if unicode.IsLetter(next) || unicode.IsDigit(next) || next == '_' {
-			continue
-		}
 		fragment := text[lo:hi]
-		source := copies[strings.ToLower(reportSource(view[match[0]:match[1]]))]
+		source := copies[strings.ToLower(reportSource(view[match[2]:match[3]]))]
 		if source == "" {
 			continue
 		}
@@ -305,29 +299,26 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 				continue
 			}
 		}
-		if len(urls) == 0 && detection.IsVPNHeading(fragment) {
-			if n := wrappedInvitationLen(raw, fragment, after, start+length, added); n > 0 {
-				// A price or trial line in this new pitch can also
-				// match a separate sentence in the original message.
-				keepUntil = hi + n
-				if len(extractURLs(after[:n])) == 0 {
-					shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:n])})
+		// Use the very same span for retaining a pitch and deciding
+		// whether its own destination supplies independent evidence.
+		end := 0
+		if len(urls) == 0 {
+			if detection.IsVPNHeading(fragment) {
+				end = wrappedInvitationLen(raw, fragment, after, start+length, added)
+				if end > 0 {
+					// Keep any matching plan and price lines with the new pitch.
+					keepUntil = hi + end
 				}
-				continue
+			}
+			if end == 0 {
+				end = invitationExtensionLen(before, source, after, paired[source])
 			}
 		}
-		if (len(urls) == 0 && extendsInvitation(before, source, after, paired[source])) ||
-			(!fullSource && (wordCount == 1 || reportLabel.MatchString(before)) && continuesOffer(after)) {
-			// A new destination on a direct invitation is independent.
+		if end == 0 && !fullSource && (wordCount == 1 || reportLabel.MatchString(before)) && continuesOffer(after) {
+			end = len(after)
+		}
+		if end > 0 {
 			// A mention alone could address either the seller or a moderator.
-			// A URL in a later sentence belongs to that sentence.
-			end := len(after)
-			if sep := sentenceEnd.FindStringIndex(after); sep != nil {
-				end = sep[0]
-			}
-			if req := detection.RemovalRequests(after[:end]); len(req) > 0 {
-				end = req[0][0]
-			}
 			if len(extractURLs(after[:end])) == 0 {
 				shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:end])})
 			}
@@ -432,38 +423,45 @@ func nextReportTerm(text string) (term, rest string) {
 	return detection.TrimOfferDecoration(reportSource(text[:end])), text[end:]
 }
 
-// A short product name may occur inside a fresh invitation. Look for an
-// authored activation verb plus a destination within the same sentence.
-// If the verb itself was copied, require a new destination directly after it.
-func extendsInvitation(before, source, after string, paired bool) bool {
-	before = before[strings.LastIndexAny(before, "!?…\r\n.")+1:]
-	// Check an immediate continuation before cutting at sentence or
-	// line boundaries. Identical destinations matched as a whole above.
+// Return the byte length of the continuation in after. A copied
+// invitation can put its destination on an adjacent line. A new
+// invitation must bind the product and contact within one sentence.
+func invitationExtensionLen(before, source, after string, paired bool) int {
 	if invitationVerb.MatchString(source) {
 		next := strings.TrimLeft(after, " ,:;–—-!?.…\t\r\n")
+		gap := len(after) - len(next)
 		if url := messageURLPattern.FindStringIndex(next); url != nil && url[0] == 0 {
-			return !evidenceDestination(next, paired)
+			if evidenceDestination(next, paired) {
+				return 0
+			}
+			return gap + url[1]
 		}
 		if addressed.MatchString(next) {
-			// When the original has a destination on its own line,
-			// a different contact in that slot replaces it. The exact
-			// pair would already have matched as a whole.
-			if paired {
-				line, _, _ := strings.Cut(next, "\n")
-				if i := sentenceEnd.FindStringIndex(line); i != nil {
-					line = line[:i[0]]
-				}
-				return sellerAddresses(line)
+			// A handle replacing the original destination occupies
+			// its own line. Further prose belongs to the complaint.
+			contact := next
+			if sep := sentenceEnd.FindStringIndex(next); sep != nil {
+				contact = next[:sep[0]]
 			}
-			return sellerAddresses(next)
+			if paired && sellerAddresses(contact) || !paired && sellerAddresses(next) {
+				return gap + len(contact)
+			}
+			return 0
 		}
 	}
+	before = before[strings.LastIndexAny(before, "!?…\r\n.")+1:]
 	if end := sentenceEnd.FindStringIndex(after); end != nil {
 		after = after[:end[0]]
 	}
-	after = strings.TrimLeft(after, " ,:;–—-\t")
-	return (invitationVerb.MatchString(before) || invitationVerb.MatchString(after)) &&
-		(messageURLPattern.MatchString(after) || invitationHandle.MatchString(after))
+	if req := detection.RemovalRequests(after); len(req) > 0 {
+		after = after[:req[0][0]]
+	}
+	tail := strings.TrimLeft(after, " ,:;–—-\t")
+	if (invitationVerb.MatchString(before) || invitationVerb.MatchString(tail)) &&
+		(messageURLPattern.MatchString(tail) || invitationHandle.MatchString(tail)) {
+		return len(after)
+	}
+	return 0
 }
 
 var salesSuffix = regexp.MustCompile(`(?i)^(?:` +
