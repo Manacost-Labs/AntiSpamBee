@@ -324,10 +324,15 @@ func (old contactNote) matchContact(excerpt, tail string) int {
 	if !strings.EqualFold(old.qualifier, quote.qualifier) {
 		n := len(strings.Fields(old.qualifier))
 		terms := contactTerms(words, offerContact{index: len(words)})
-		if n == 0 || n >= len(terms) {
+		if n >= len(terms) {
 			return 0
 		}
-		stop := terms[n-1] + 1
+		// Stop at the first new substantive word. In particular a
+		// moderator request after an inbox is not part of the inbox.
+		stop := terms[n]
+		if stop == 0 {
+			return 0
+		}
 		quote = splitContactNote(excerpt + " " + strings.Join(words[:stop], " "))
 		if !strings.EqualFold(old.qualifier, quote.qualifier) {
 			return 0
@@ -366,6 +371,11 @@ func contactTerms(words []string, c offerContact) []int {
 	}
 	return terms
 }
+
+// A report can replace "работа" with "подработка" without changing
+// any of the advertised terms. Compare the complete intervening text,
+// including the original amount, before accepting an equivalent subject.
+var jobNoun = regexp.MustCompile(`(?i)^(?:подработка|работа|работенка)$`)
 
 // A destination can sit between the heading and the payment terms.
 // Keep the matching words on both sides together. Compare addresses
@@ -415,6 +425,11 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			for n < len(a) && n < len(b) && strings.EqualFold(source[a[len(a)-1-n]], reply[b[len(b)-1-n]]) {
 				n++
 			}
+			if n >= 2 && n < len(a) && n < len(b) &&
+				jobNoun.MatchString(source[a[len(a)-n-1]]) && jobNoun.MatchString(reply[b[len(b)-n-1]]) &&
+				slices.ContainsFunc(reply[b[len(b)-n]:j], wageAmount.MatchString) {
+				n++
+			}
 			if n >= 2 && b[len(b)-n] < first {
 				best, size, start, stop, first = candidate, n, a[len(a)-n], candidate.index, b[len(b)-n]
 			}
@@ -446,8 +461,9 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 		if end := sentenceEnd.FindStringIndex(afterContact); end != nil {
 			afterContact = afterContact[:end[0]]
 		}
+		gap := text[offsets[positions[j-1]+len(reply[j-1])]:address]
 		if evidenceDestination(text[address:], true) ||
-			(strings.HasPrefix(reply[j], "@") && moderatorRequest(afterContact) && !sellerVoice.MatchString(afterContact)) {
+			(strings.HasPrefix(reply[j], "@") && moderatorAddressee(gap, afterContact) && !sellerVoice.MatchString(afterContact)) {
 			add(strings.Join(reply[first:j], " "))
 			continue
 		}
@@ -1062,8 +1078,12 @@ var (
 // product and destination to form a complete listing. A free-standing
 // handle or "в ЛС" anywhere in a description does not establish a sale.
 const jobTerms = `(?i)^` + jobPhrase
+
+// These units belong to the rate, irrespective of how a reporter
+// separates it from the following contact instruction.
+const payPeriod = `(?:(?:в|за) (?:час|день|сутки|смену|вечер|неделю|месяц|год|рейс|заказ|доставку|проект|пару часов)|на руки|ежедневно|еженедельно|ежемесячно)`
 const jobPhrase = `(?:(?:быстрая|легкая|лёгкая|разовая) )?(?:подработка|работа|работ[её]нка) (?:от )?` +
-	salesPrice + `(?: (?:в день|за смену|в сутки|за час|за вечер))?`
+	salesPrice + `(?: ` + payPeriod + `)?`
 const inbox = `(?:в лс|в личку|в директ|в личные сообщения)`
 
 var (
@@ -1112,14 +1132,20 @@ func jobSource(text string) bool {
 		// A later "пишите в ЛС" does not make the worker receiving
 		// the advertised amount a contact person.
 		role := part
-		if to := staffEnquiry.FindStringIndex(part); to != nil && (!wages || !rolePreposition.MatchString(part[to[0]:to[1]])) {
-			role = part[:to[0]]
+		if to := staffEnquiry.FindStringIndex(part); to != nil {
+			// In "оплата 500 рублей у менеджера" the manager collects
+			// the fee. Preserve a role when it is the subject of a
+			// wage statement such as "у курьера зарплата ...".
+			if !rolePreposition.MatchString(part[to[0]:to[1]]) || !wageStatement.MatchString(part) {
+				role = part[:to[0]]
+			}
 		}
 		position = position || laborRequest.MatchString(role) || reportJob.MatchString(role)
 	}
 	return position && pay
 }
 
+var wageStatement = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарплат\pL*|з/п|зп|оклад\pL*|ставк[аиу]|получа\pL*|доход\pL*)(?:[^\pL]|$)`)
 var rolePreposition = regexp.MustCompile(`(?i)^[^\pL]*[ку][^\pL]*$`)
 var staffEnquiry = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:вопрос\pL*|подробност\pL*|уточн\pL*|поможет|ответит|связ\pL*|контакт\pL*|обращай\pL*|(?:на)?пиш\pL*|запис\pL*|узна\pL*|к|у)(?:$|[^\pL])`)
 

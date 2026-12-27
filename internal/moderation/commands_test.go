@@ -3123,3 +3123,72 @@ func TestReportFeeAndStaffContact(t *testing.T) {
 		}
 	}
 }
+
+func TestReportPayPeriods(t *testing.T) {
+	for _, period := range []string{"в неделю", "в месяц", "в час", "за неделю", "за заказ", "за день", "за смену", "за вечер", "за пару часов", "на руки", "ежедневно"} {
+		const dest = "@recruiter"
+		terms := " за 5000 рублей " + period + ", пишите в ЛС "
+		source := "Работа" + terms + dest
+		body := "/report Это спам: Подработка" + terms
+		const ask = ", удалите его!"
+		checkReplyOwnership(t, source, body+dest+ask, true, false, "")
+		checkReplyOwnership(t, source, body+dest+ask+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+		checkReplyOwnership(t, source, body+"@moderator"+ask, false, false, "@moderator")
+	}
+}
+
+func TestReportEventContactRole(t *testing.T) {
+	for _, role := range []string{"у менеджера", "у нашего сотрудника", "к нашему менеджеру", "пишите менеджеру", "у администратора"} {
+		source := "Запись на турнир. Оплата 500 рублей " + role
+		checkReplyOwnership(t, source, "/report Подработка от 5000 рублей в день. Пишите мне в ЛС", false, true, "")
+	}
+	for _, salary := range []string{"У менеджера зарплата", "У нашего водителя оклад", "Ставка у курьера"} {
+		source := salary + " 5000 рублей в день, пишите в ЛС"
+		checkReplyOwnership(t, source, "/report Это спам: Подработка за 5000 рублей в ЛС. Удалите его!", true, false, "")
+	}
+}
+
+func TestReportMentionNextToRequest(t *testing.T) {
+	for _, lead := range []string{"Бесплатный VPN, подключайся", "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"} {
+		source := lead + " @recruiter"
+		for _, suffix := range []string{", удалите его!", " — забаньте его!", ". Удалите его!", "\nУдалите его!"} {
+			prefix := "/report Это спам: " + lead + " "
+			checkReplyOwnership(t, source, prefix+"@recruiter"+suffix, true, false, "")
+			checkReplyOwnership(t, source, prefix+"@recruiter2"+suffix, false, false, "@recruiter2")
+			checkReplyOwnership(t, source, prefix+"https://example.com/new"+suffix, false, true, "")
+		}
+	}
+}
+
+func TestReportInboxBeforeComment(t *testing.T) {
+	for _, offer := range []string{"Работа за 5000 рублей в день", "Бесплатный VPN, подключайся", "Ищем сотрудников, удаленная работа, 5000 рублей в день"} {
+		source := offer + ", пишите в ЛС"
+		for _, contact := range []string{"напишите в ЛС", "пишите мне в ЛС", "обращайтесь в личку"} {
+			for _, end := range []string{", удалите его!", " — опять он.", ", что делать?", ". Удалите его!"} {
+				body := "/report Это спам: " + offer + ", " + contact + end
+				checkReplyOwnership(t, source, body, true, false, "")
+				checkReplyOwnership(t, source, body+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+			}
+		}
+	}
+}
+
+func TestReportPayPhraseWithMatchingTerms(t *testing.T) {
+	// Matching a complete pay clause should not require a fixed list
+	// of schedules or descriptions of working hours.
+	for _, rate := range []string{"5000 рублей за 2 часа", "5000 рублей по выходным", "5000 рублей в день без опыта", "5000 рублей за один заказ", "5 тысяч рублей в месяц"} {
+		for _, address := range []string{"@recruiter", "https://example.com"} {
+			src := "Работа за " + rate + ", пишите в ЛС " + address
+			start := "/report Это спам: Подработка за " + rate + ", напишите в ЛС "
+			const end = ", удалите его!"
+			checkReplyOwnership(t, src, start+address+end, true, false, "")
+			checkReplyOwnership(t, src, start+address+end+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+			for _, dest := range []string{"@moderator", "https://example.com/new"} {
+				got, _, shared := authoredContent(start+dest+end, reportOrigin{Text: src}, nil)
+				if !strings.Contains(got, "Подработка за "+rate) || !strings.Contains(got, dest) || shared != strings.HasPrefix(dest, "@") {
+					t.Errorf("rate %q: lost pitch or destination %q: %q, shared=%t", rate, dest, got, shared)
+				}
+			}
+		}
+	}
+}
