@@ -231,28 +231,44 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 			}
 		}
 	}
-	var previous string
-	pos := 0
+	// Match a complete offer before considering its sentences separately.
+	// A heading, price and contact may each occupy a different line.
+	// End the block at its first address to avoid borrowing a later one.
+	var sentences []string
+	pos, lead := 0, -1
 	visit := func(end int) {
-		part := strings.TrimSpace(raw[pos:end])
+		start := pos
 		pos = end
+		part := strings.TrimSpace(raw[start:end])
 		if part == "" {
 			return
 		}
-		dest := reportSource(part)
-		if previous != "" && singleDestination.MatchString(reportAddress(dest)) {
-			paired[copySource(previous)] = true
-			add(copySource(previous + " " + dest))
-			add(copySource(reportSource(previous) + " " + dest))
-			return
+		sentences = append(sentences, part)
+		if lead < 0 && (hiringVoice.MatchString(part) || detection.IsVPNHeading(reportSource(part))) {
+			lead = start
 		}
-		addSentence(previous)
-		previous = part
+		if lead >= 0 && (invitationHandle.MatchString(part) || messageURLPattern.MatchString(part)) {
+			if lead < start {
+				addSentence(raw[lead:end])
+			}
+			lead = -1
+		}
 	}
 	for _, end := range sentenceEnd.FindAllStringIndex(raw, -1) {
 		visit(end[1])
 	}
 	visit(len(raw))
+	var previous string
+	for _, part := range sentences {
+		dest := reportSource(part)
+		if previous != "" && singleDestination.MatchString(reportAddress(dest)) {
+			paired[copySource(previous)] = true
+			add(copySource(previous + " " + dest))
+			continue
+		}
+		addSentence(previous)
+		previous = part
+	}
 	addSentence(previous)
 	// Require a complete token while choosing the alternative. If
 	// @store was extended to @store_bot, fall back to the invitation
@@ -291,7 +307,10 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		if (reportedDestination.MatchString(source) || reportedTerms.MatchString(source) || reportedPrice.MatchString(source)) && hiringVoice.MatchString(u[:start].Visible()) {
 			continue
 		}
-		if hiringVoice.MatchString(source) && extendsHiringContact(before, fragment, after, u, start+length, added) {
+		// In a copied vacancy a replacement mention can be addressed
+		// to staff. Only an explicit speaker change resolves ownership.
+		if hiringVoice.MatchString(source) && (!paired[source] || hiringSubject.MatchString(before)) &&
+			extendsHiringContact(before, fragment, after, u, start+length, added) {
 			continue
 		}
 		if overlapsLink(added, start, start+length) {
@@ -307,7 +326,18 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 				rest = rest[:i]
 			}
 			if !sameDestinations(urls, extractURLs(fragment+rest)) {
-				continue
+				// The match may have stopped mid-URL. Apply the same
+				// evidence check as for a completely different host.
+				// Leave the entire link with its label for attribution.
+				addresses := messageURLPattern.FindAllStringIndex(fragment, -1)
+				if len(addresses) == 0 {
+					continue
+				}
+				last := addresses[len(addresses)-1]
+				if last[1] != len(fragment) || !evidenceDestination(text[lo+last[0]:], true) {
+					continue
+				}
+				length = unitsLen(fragment[:last[0]])
 			}
 		}
 		// Use the very same span for retaining a pitch and deciding

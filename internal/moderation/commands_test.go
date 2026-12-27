@@ -1021,6 +1021,46 @@ func TestReportHiringDestination(t *testing.T) {
 	}
 }
 
+func TestReportEvidenceURLSharingOriginalHost(t *testing.T) {
+	const site = "https://example.com"
+	for _, pitch := range []string{"Бесплатный VPN, подключайся", "Ищем сотрудников, удаленная работа, 5000 рублей в день"} {
+		for _, sep := range []string{" ", "\n"} {
+			original := pitch + sep + site
+			prefix := "/report Это спам: " + pitch + sep
+			for _, link := range []string{site + "/proof", site + "?document=1", "https://proof.example.net/file"} {
+				report := prefix + link + " — скриншот переписки. Удалите его!"
+				checkReplyOwnership(t, original, report, true, false, "")
+				checkReplyOwnership(t, original, report+" Подключись к бесплатному ВПН https://offer.example.net", false, true, "")
+				checkReplyOwnership(t, original, prefix+link+". Удалите его!", false, true, "")
+			}
+		}
+	}
+}
+
+func TestReportPairedOfferBoundaries(t *testing.T) {
+	const prefix = "/report Это спам: "
+	const site = "https://example.com"
+	for _, pitch := range []string{
+		"Ищем сотрудников, удаленная работа, 5000 рублей в день ",
+		"Ищем сотрудников, удаленная работа,\n5000 рублей в день\n",
+		"Ищем сотрудников.\nУдаленная работа. 5000 рублей в день\n",
+		"Бесплатный VPN. Подключайся ",
+		"Бесплатный VPN\nПодключайся по ссылке:\n",
+	} {
+		for _, intro := range []string{"", "Всем привет!\n"} {
+			for _, end := range []string{"", ". Удалите его!"} {
+				original := intro + pitch + "@recruiter"
+				for _, handle := range []string{"@moderator", "@recruiter2"} {
+					checkReplyOwnership(t, original, prefix+pitch+handle+end, false, false, pitch+handle)
+				}
+				checkReplyOwnership(t, original, prefix+pitch+"@recruiter"+end, true, false, "")
+				checkReplyOwnership(t, intro+pitch+site, prefix+pitch+site+end, true, false, "")
+				checkReplyOwnership(t, intro+pitch+site, prefix+pitch+"https://offer.example.net"+end, false, true, "")
+			}
+		}
+	}
+}
+
 func TestReportHiddenDestination(t *testing.T) {
 	const pitch = "Бесплатный VPN, подключайтесь здесь"
 	const intro = "Всем привет!\n"
