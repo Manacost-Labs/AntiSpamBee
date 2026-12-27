@@ -249,6 +249,54 @@ func contactOfNewOffer(before, part string) bool {
 	return reportedDestination.MatchString(label) || recruiterCaption.MatchString(label)
 }
 
+// A copied destination can have a shortened or reworded instruction.
+// Compare the substantive words separately. Neither the address nor
+// prices, products or invitations are disposable contact wording.
+const inboxWording = `(?:в личке|` + inbox + `)`
+const contactTerm = `(?:по (?:этой |нашей |данной )?ссылке|для связи|за подробностями|подробности|контакты?|` +
+	`(?:на)?пиши(?:те)?|(?:на)?писать|обращай(?:ся|тесь)|переходи(?:те)?|` +
+	`(?:(?:к |у )(?:нашему |нашего )?|нашему |нашего )` + contactPosition + `|ко мне|к нам|мне|нам|сюда|` + inboxWording + `)`
+
+var contactWording = regexp.MustCompile(`(?i)(?:^| )` + contactTerm + `(?: ` + contactTerm + `)*$`)
+var inboxAddress = regexp.MustCompile(`(?i)(?:^| )` + inboxWording + `(?: |$)`)
+var contactLabel = regexp.MustCompile(`(?i)^ *(?:для связи|контакты?)$`)
+
+// An inbox or a label can be all that remains of the contact line.
+// Match like with like, requiring the same product and terms. Explicit
+// addresses and changes to the price remain outside this comparison.
+func copiedContactNote(original, excerpt, tail string) bool {
+	if tail == "" {
+		return false
+	}
+	old := contactWording.FindStringIndex(original)
+	if old == nil {
+		return false
+	}
+	rest, _ := reportCopyText(tail)
+	quote := excerpt + " " + strings.Join(strings.Fields(rest), " ")
+	suffix := contactWording.FindStringIndex(quote)
+	if suffix == nil || suffix[0] > len(excerpt) {
+		return false
+	}
+	a, b := original[old[0]:], quote[suffix[0]:]
+	if !(inboxAddress.MatchString(a) && inboxAddress.MatchString(b)) &&
+		!(contactLabel.MatchString(a) && contactLabel.MatchString(b)) {
+		return false
+	}
+	body := quote[:suffix[0]]
+	return len(strings.Fields(body)) >= 2 && strings.HasSuffix(" "+strings.ToLower(original[:old[0]]), " "+strings.ToLower(body))
+}
+
+// The index is in the original word list, so matching a shortened
+// instruction never changes the span used for Telegram entities.
+func contactStem(words []string, c offerContact) int {
+	lead := strings.Join(words[c.first:c.index], " ")
+	if span := contactWording.FindStringIndex(lead); span != nil {
+		return c.first + len(strings.Fields(lead[:span[0]]))
+	}
+	return c.index
+}
+
 // A destination can sit between the heading and the payment terms.
 // Keep the matching words on both sides together. Compare addresses
 // separately because a replacement handle may address a moderator.
@@ -268,18 +316,26 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 	for _, contact := range offerContacts(reply) {
 		j := contact.index
 		var best offerContact
-		size, stop := 0, 0
-		for _, candidate := range old {
-			// A poster can leave out the contact instructions but keep
-			// or replace the address. Match back from the reply contact
-			// to the corresponding passage before the source contact.
-			for i := candidate.index; i >= candidate.first+max(size, 2); i-- {
-				n := 0
-				for i-n > candidate.first && j-n > contact.first && strings.EqualFold(source[i-n-1], reply[j-n-1]) {
-					n++
-				}
-				if n > size || (n == size && i == candidate.index && source[i] == reply[j]) {
-					best, size, stop = candidate, n, i
+		size, stop, first := 0, 0, j
+		limits := []int{j}
+		if stem := contactStem(reply, contact); stem != j {
+			limits = append(limits, stem)
+		}
+		// Prefer the longest matching passage. In a tie prefer more
+		// verbatim words and then an unchanged destination.
+		for _, limit := range limits {
+			for _, candidate := range old {
+				for i := candidate.index; i >= candidate.first+max(2, limit-first); i-- {
+					n := 0
+					for i-n > candidate.first && limit-n > contact.first && strings.EqualFold(source[i-n-1], reply[limit-n-1]) {
+						n++
+					}
+					if n < 2 || limit-n > first {
+						continue
+					}
+					if limit-n < first || n > size || (n == size && i == candidate.index && source[i] == reply[j]) {
+						best, size, stop, first = candidate, n, i, limit-n
+					}
 				}
 			}
 		}
@@ -287,10 +343,10 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			continue
 		}
 		start := stop - size
-		lo := offsets[positions[j-size]]
+		lo := offsets[positions[first]]
 		// A shared contact instruction such as "по ссылке" or "пишите
 		// в ЛС" does not make an unrelated pitch a quotation.
-		passage := strings.Join(reply[j-size:j+1], " ")
+		passage := strings.Join(reply[first:j+1], " ")
 		if ((start > best.first || stop < best.index) && !startsReportExcerpt(text[:lo], passage)) ||
 			contactOfNewOffer(text[:lo], passage) {
 			continue
@@ -301,7 +357,7 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 			last++
 		}
 		if sameDestinations([]string{source[best.index]}, []string{reply[j]}) {
-			add(strings.Join(reply[j-size:last+1], " "))
+			add(strings.Join(reply[first:last+1], " "))
 			continue
 		}
 		address := offsets[positions[j]]
@@ -313,7 +369,7 @@ func alignReportContacts(original, text, view string, offsets []int, add func(st
 		}
 		if evidenceDestination(text[address:], true) ||
 			(strings.HasPrefix(reply[j], "@") && moderatorRequest(afterContact) && !sellerVoice.MatchString(afterContact)) {
-			add(strings.Join(source[start:stop], " "))
+			add(strings.Join(reply[first:j], " "))
 			continue
 		}
 		hi := offsets[positions[last]+len(reply[last])]
@@ -413,7 +469,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		if len(terms) < len(words) {
 			lastContact = len(redacted)
 			contacts[lastContact] = true
-		} else if reportContact.MatchString(dest) {
+		} else if reportContact.MatchString(dest) || contactLabel.MatchString(contactWording.FindString(dest)) {
 			lastContact = len(redacted)
 		}
 		if previous != "" && singleDestination.MatchString(dest) {
@@ -491,12 +547,16 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 			// inbox language in its own context before treating it as the
 			// destination of the preceding pitch.
 			tail, next := nextReportTerm(after)
-			if tail == "" {
-				line, rest := nextReportTerm(next)
-				if contactOfNewOffer(fragment, line) && continuesCroppedOffer(line, rest) {
-					continue
-				}
-			} else if continuesCroppedOffer(tail, next) {
+			adjacent := tail == ""
+			if adjacent {
+				tail, next = nextReportTerm(next)
+			}
+			if copiedContactNote(original, source, tail) {
+				n := len(after) - len(next)
+				fragment += after[:n]
+				length = unitsLen(fragment)
+				after = next
+			} else if (!adjacent || contactOfNewOffer(fragment, tail)) && continuesCroppedOffer(tail, next) {
 				continue
 			}
 		}
@@ -911,14 +971,15 @@ var (
 	reportVPN     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:vpn|впн)(?:[^\pL]|$)`)
 )
 
-// A contact person's role is not the subject of the original post.
-// Filter addresses only for topic comparison, keeping the actual text
-// intact for the detector and all Telegram offsets.
+const contactPosition = `(?:(?:менеджер|сотрудник|курьер)(?:у|ам|ом|ами|а|ов)?|водител(?:ь|ю|ям|ем|ями|я|ей))`
+
+// Ignore an occupational title only in contact instructions. In
+// "плачу курьеру" the same dative identifies who the job is for.
 var contactRole = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
-	`(?:менеджер|сотрудник|курьер)(?:у|ам)|водител(?:ю|ям)|` +
-	`(?:с|со)\s+(?:наш(?:им|ими)\s+)?(?:(?:менеджер|сотрудник|курьер)(?:ом|ами)|водител(?:ем|ями))|` +
-	`(?:наш|контакты?)[:\s—-]+(?:менеджер|сотрудник|курьер|водитель)` +
-	`)(?:$|[^\pL])`)
+	`(?:(?:на)?пиши(?:те)?|(?:на)?писать|обращай(?:ся|тесь)|обратит(?:ься|есь)|свяжи(?:сь|тесь)|` +
+	`связ(?:ь|и|аться)|подробности|детали|информация|контакты?|запись|задать вопрос(?: можно)?|уточн(?:и|ите|ить))` +
+	`[\s:—-]+(?:` + inbox + `\s+)?(?:(?:к|ко|у|с|со)\s+)?(?:наш\pL*\s+)?` + contactPosition + `(?:$|[^\pL])|` +
+	`наш\s+` + contactPosition + `[\s:—-]+` + saleAddress + `)`)
 
 type reportTopics struct {
 	account, job, vpn bool
@@ -1229,6 +1290,17 @@ func attributedPrefix(sentence string) int {
 	return len(sentence)
 }
 
+// A paid hiring request with its own address still needs screening
+// when its wording is outside the automatic recruitment rules. This
+// is a routing decision only, with no change to the evidence score.
+var offeredPay = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + salesPrice + `(?:$|[^\pL\pN])`)
+
+func paidHiringContact(text string) bool {
+	return hiringVoice.MatchString(text) && offeredPay.MatchString(text) &&
+		(invitationHandle.MatchString(text) || messageURLPattern.MatchString(text)) &&
+		!reportNarrative(text)
+}
+
 // Evaluate a whole passage: a position, rate and call to action may
 // occupy different sentences. A service verb such as "сделаю" only
 // counts with a commercial object recognized by the normal detector.
@@ -1240,7 +1312,7 @@ func (topics reportTopics) independentOffer(passage string, hasLink bool) bool {
 	hasLink = hasLink || messageURLPattern.MatchString(passage)
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: passage, HasLink: hasLink})
 	if signal.EvidenceCoverage < .5 || signalScore(signal) < .9 {
-		return false
+		return paidHiringContact(passage)
 	}
 	// Recruitment rules describe the pitch, even when it is repeated
 	// by a victim. Apply the same ownership test to every job detector
@@ -1968,7 +2040,7 @@ func reportComment(text string, hasEvidence bool) bool {
 	// Once the vacancy has been attributed to its original author,
 	// addressing a moderator alone does not advertise a new job.
 	request := moderatorRequest(text) || (hasEvidence && !hasSalesIntent && reportRequest.MatchString(text))
-	if messageURLPattern.MatchString(text) || continuesOffer(text) ||
+	if messageURLPattern.MatchString(text) || continuesOffer(text) || paidHiringContact(text) ||
 		(hasSalesIntent && (contact || !request)) {
 		return false
 	}
