@@ -92,6 +92,18 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	if implicitVPN {
 		deal = ReasonVPNPromotion
 	}
+	// "150 руб / мес." plus an adjacent activation and address supplies
+	// the same evidence as the ₽ spelling. Never join separate sources.
+	if deal == ReasonVPNPromotion && !discussion && score < .90 {
+		for _, raw := range []string{content.Text, content.Caption} {
+			if _, paidActivation := vpnInvitationSentences(raw); paidActivation {
+				score = .95
+				reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonVPNPromotion)
+				rules = append(rules, "MESSAGE_AD_VPN_01")
+				break
+			}
+		}
+	}
 	if deal != "" && !discussion && (score < .90 || implicitVPN) {
 		score = max(score, .95)
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation, deal)

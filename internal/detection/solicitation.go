@@ -191,7 +191,7 @@ func IsAdDiscussion(m MessageContent) bool {
 		}
 		// A pitch may precede or follow a support question. Check all
 		// non-question sentences, after excluding warnings and quotations.
-		if hasVPNInvitationSentence(raw) && !containsQuotedPitch(raw) {
+		if invitation, _ := vpnInvitationSentences(raw); invitation && !containsQuotedPitch(raw) {
 			return false
 		}
 		if strings.Contains(raw, "?") && !explicitVPNPitch(text) &&
@@ -233,7 +233,9 @@ var vpnHeading = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:(?:наш|бесплат
 // IsVPNHeading defines the product boundary for both explicit invitations
 // and reported speech. Neither a brand nor a line break changes ownership.
 func IsVPNHeading(s string) bool {
-	if !vpnHeading.MatchString(s) || strings.ContainsAny(s, "?@/") {
+	// A slash also separates a price from its billing period. Reject
+	// actual destinations instead of treating punctuation as a link.
+	if !vpnHeading.MatchString(s) || strings.ContainsAny(s, "?@") || containsLikelyLink(s) || strings.Contains(s, "://") {
 		return false
 	}
 	text := normalize(s)
@@ -247,11 +249,17 @@ func IsVPNHeading(s string) bool {
 // IsVPNPlanDetail joins only terms of a plan to a preceding VPN
 // heading. It cannot provide a product, destination or invitation.
 func IsVPNPlanDetail(value string) bool {
-	return vpnPlanDetail.MatchString(normalize(value))
+	// The general spam normalizer folds digits such as 0 and 3 into
+	// letters. Preserve them in prices and trial periods.
+	text := strings.Join(strings.Fields(strings.Trim(value, " \t\r\n.,;:!—–-")), " ")
+	return vpnPlanDetail.MatchString(text)
 }
 
-var vpnPlanDetail = regexp.MustCompile(`^(?:без (?:рекламы|лимитов|ограничений|блокировок|регистрации)|` +
-	`(?:(?:первые|на|всего|от|бесплатно|пробный период) )?(?:\d+ )?(?:день|дня|дней|недел[юияь]|месяц(?:а|ев)?|год|руб(?:лей|ля)?)(?: бесплатно| в месяц| в год)?)$`)
+const vpnPeriod = `(?:сутки|день|дня|дней|недел[юияь]|нед|месяц(?:а|ев)?|мес|год|года|лет)`
+
+var vpnPlanDetail = regexp.MustCompile(`(?i)^(?:без (?:рекламы|лимитов|ограничений|блокировок|регистрации)|` +
+	`(?:(?:первые|на|всего|за|от|бесплатно|пробный период|в) )?(?:(?:\d+ )?` + vpnPeriod + `(?: бесплатно)?|` +
+	`\d+(?:[.,]\d+)? *(?:[₽$€]|р|руб(?:лей|ля)?|rub)\.?(?:(?: */ *| (?:в|за) )(?:\d+ )?` + vpnPeriod + `)?))$`)
 
 var activationTarget = regexp.MustCompile(`(?i)^(?:(?:здесь|сейчас|по ссылке|по ссылке ниже|через бота|к нему|в боте|по адресу)\s+)*(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
 
@@ -263,8 +271,11 @@ func directedActivation(value string) bool {
 	return activationTarget.MatchString(strings.TrimLeft(strings.Join(fields[1:], " "), " :—–-👉➡️"))
 }
 
-func hasVPNInvitationSentence(raw string) bool {
-	var heading, reported bool
+// A product heading, price and directed activation may be on adjacent
+// lines. Return the narrower paid match separately so a mention or
+// support question cannot gain independent evidence from the price.
+func vpnInvitationSentences(raw string) (invitation, paidActivation bool) {
+	var heading, reported, priced bool
 	var pending string
 	start := 0
 	ends := invitationEnd.FindAllStringIndex(raw, -1)
@@ -281,14 +292,15 @@ func hasVPNInvitationSentence(raw string) bool {
 		}
 		question := separator == "?"
 		if !question && vpnInvitationSentence(clause) {
-			return true
+			return true, false
 		}
 		if heading && !question {
 			if pending == "" && IsVPNPlanDetail(clause) {
+				priced = priced || rublePrice.MatchString(clause)
 				continue
 			}
 			if directedActivation(pending + clause) {
-				return true
+				return true, priced
 			}
 			// A bare verb may introduce an address on the next line.
 			// Consume at most one more clause, and only a destination.
@@ -301,10 +313,11 @@ func hasVPNInvitationSentence(raw string) bool {
 		// A speaker introducing a series of questions is still the
 		// source of the following title and activation.
 		heading = !question && !reported && IsVPNHeading(clause)
+		priced = heading && rublePrice.MatchString(clause)
 		at, _ := OfferAttribution(clause)
 		reported = at >= 0 || (reported && question)
 	}
-	return false
+	return false, false
 }
 
 func vpnInvitationSentence(value string) bool {

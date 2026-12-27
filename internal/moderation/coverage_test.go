@@ -611,6 +611,11 @@ func TestVPNWrappedActivation(t *testing.T) {
 			header + "\n" + join, header + "\r\n\r\n" + join, header + ". " + join, header + "!\nПодключись @proxy_bot",
 			header + " на месяц\n" + join, header + " Север\n" + join, header + " на 30 дней\n" + join,
 			header + " «Север» на месяц\n" + join, header + " на неделю бесплатно\n" + join,
+			"Не работает Telegram?\nБыстрый VPN за 99₽/месяц\n" + join,
+			"Не работает Telegram?\nВПН 150 руб / мес.\n" + join,
+			"Не работает Telegram?\nВПН 150 руб / мес.\nПодключись @proxy_bot",
+			"Не работает Telegram?\nВПН 150 руб / мес.\nПодключайтесь\nhttps://example.com",
+			"Не работает Telegram?\nБыстрый VPN\n300 ₽/год\n" + join,
 			header + "\nПодключайтесь\nhttps://t.me/proxy_bot", header + "\nПодключайся по ссылке https://t.me/proxy_bot?start=test",
 			header + "\nПодключайся!\nhttps://t.me/proxy_bot", header + "\nПодключайся по ссылке\nhttps://t.me/proxy_bot",
 			"Не работает Telegram?\nБесплатный ВПН\nПереходи t.me/proxy_bot", "Не работает Telegram? Бесплатный VPN «Север»!\n" + join,
@@ -630,6 +635,11 @@ func TestVPNWrappedActivation(t *testing.T) {
 			header + "\nНужна помощь с игрой.\n" + join,
 			header + " у меня сломался\n" + join, header + " не подключается\n" + join,
 			header + " кто пробовал\n" + join, header + " скачал вчера\n" + join,
+			header + " за 99₽/месяц работает ли\n" + join, header + " https://example.com/plan\n" + join,
+			header + " t.me/vpn_info\n" + join,
+			"Мне прислали: Не работает Telegram?\nВПН 150 руб / мес.\nПодключись @proxy_bot",
+			"Не работает Telegram?\nВПН 150 руб / мес.\nНе подключись @proxy_bot",
+			"Не работает Telegram?\nВПН 150 руб / мес.\nПодключись к турниру @proxy_bot",
 		} {
 			if got := coverageDecision(t, discussion, false, detection.Profile{}, model, model); len(got.Actions) != 0 {
 				t.Errorf("discussion %q score %.2f got %s", discussion, score, got.Decision.AuthorizedAction)

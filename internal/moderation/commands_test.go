@@ -1336,6 +1336,9 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		{"Привет", outage + "Подключись к моему бесплатному VPN https://example.com. Удалите его!", true},
 		{"Привет", "Он пишет: Продам аккаунт за 6500 рублей. " + activation + " Удалите его!", true},
 		{"Привет", "Он пишет: Бесплатный VPN. " + remote + ". Удалите его!", true},
+		{"Привет", "Мне прислали:\nИщем сотрудников. Регистрируйся в моём казино, бонус за депозит https://example.com. Удалите его!", true},
+		{"Привет", "Мне прислали:\nУдаленная работа. Ищем сотрудников. 5000 рублей в день, пишите в ЛС. Удалите его!", false},
+		{"Привет", "Мне прислали:\nБыстрый VPN за 99₽/месяц. Подключайся https://t.me/proxy_bot. Удалите его!", false},
 		{delivery, "Он пишет — Не работает Telegram? Подключись к бесплатному VPN https://example.com, удалите его!", false},
 		{delivery, "Он пишет мне в ЛС – Не работает Telegram? " + activation + " Удалите его!", false},
 		{delivery, "Он пишет-Не работает Telegram? " + activation, false},
@@ -1837,6 +1840,10 @@ func TestReportedListingOwnership(t *testing.T) {
 	for _, listing := range []string{
 		remote, vpn,
 		"Не работает Telegram?\nБесплатный VPN Север\nПодключайся https://t.me/proxy_bot",
+		"Не работает Telegram?\nБыстрый VPN за 99₽/месяц\nПодключайся https://t.me/proxy_bot",
+		"Не работает Telegram?\nБыстрый VPN\n99₽/месяц\nПодключайся https://t.me/proxy_bot",
+		"Удаленная работа. Ищем сотрудников. 5000 рублей в день, пишите в ЛС",
+		"Удалённая работа!\nБез вложений.\nИщем сотрудников.\n5000 рублей в день, пишите в ЛС",
 		"Не работает Telegram?\nБесплатный ВПН на 7 дней\nПодключайся https://t.me/proxy_bot",
 		"Не работает Telegram?\nБесплатный VPN «Север» на месяц\nПодключись @proxy_bot",
 		"Ищем сотрудников.\nРабота из дома.\nСвободный график.\n5000 рублей в день, пишите в ЛС",
@@ -1848,6 +1855,12 @@ func TestReportedListingOwnership(t *testing.T) {
 		"Не работает Telegram?\nБесплатный VPN работает везде\nПодключись https://t.me/proxy_bot",
 		"Ищем сотрудников. Платим 5000 рублей в день. Удаленная работа, пишите в ЛС",
 		"Ищем сотрудников. Удаленная работа. 5000 рублей в день. Обращайтесь в ЛС",
+		"Ищем сотрудников. Плата каждый день. Удаленная работа. Пишите в ЛС, доход от 5000 рублей",
+		"Ищем сотрудников. Выплаты еженедельно. Удаленная работа. Пишите в ЛС, доход от 5000 рублей",
+		"Частичная занятость. Ищем сотрудников. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Всего 2 часа в день. Удаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Удаленная работа. Обучение бесплатно. Только 18+. Ищем сотрудников. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников. Работать можно с телефона. Никаких вложений. Удаленная работа. 5000 рублей в день, пишите в ЛС",
 		"Не работает Telegram?\nБесплатный VPN Север\nПервые 7 дней бесплатно\nБез рекламы\nПодключайся https://t.me/proxy_bot",
 	} {
 		citation := "Мне прислали:\n" + listing
@@ -1914,6 +1927,36 @@ func TestPartialCopiesKeepAttribution(t *testing.T) {
 		const ad = "Продам аккаунт за 6500 рублей в ЛС"
 		if rest, _, _ := authoredContent(body+" "+ad, src, nil); reportSource(rest) != ad {
 			t.Errorf("offer expected only %q, got %q", ad, rest)
+		}
+	}
+}
+
+func TestJobEvidenceDoesNotAbsorbNewOffers(t *testing.T) {
+	for _, quote := range []string{"Ищем сотрудников.", "Удаленная работа.", "Удаленная работа. Ищем сотрудников.", "Нужны курьеры. Оплата 13000 рублей за смену."} {
+		for _, pitch := range []string{
+			"Регистрируйся в моём казино, бонус за депозит https://example.com",
+			"Играй в казино. Бонус за депозит https://example.com",
+			"Сделаю сайт. Оплата 6500 рублей. Пишите в ЛС @web_store",
+			"Играй в казино. 5000 рублей в день. Регистрируйся https://example.com",
+			"Играй в казино, бонус за депозит ежедневно https://example.com",
+			"Казино без вложений, бонус за депозит https://example.com",
+			"Инвестируй в крипту, гарантированная прибыль в месяц https://example.com",
+			"Сделаю сайт за день, пишите в ЛС @web_store",
+			"Пишите в ЛС, сделаю сайт за день https://example.com",
+			"Инвестируй в крипту, гарантированная прибыль https://example.com",
+			"Займ без отказа за 5 минут. Оформить https://example.com",
+			"Выиграй приз в розыгрыше https://example.com",
+			"А мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС",
+		} {
+			for _, cmd := range []string{"", "/report "} {
+				before := cmd + "Мне прислали:\n" + quote + " "
+				text := before + pitch + ". Удалите его!"
+				link := []messageEntity{{Type: "text_link", Offset: unitsLen(before), Length: 2, URL: "https://another.example"}}
+				kept, links := authoredText(text, "Привет", link)
+				if reportSource(kept) != pitch || len(links) != 1 || links[0].URL != link[0].URL {
+					t.Errorf("independent promotion %q retained %q with %v", text, kept, links)
+				}
+			}
 		}
 	}
 }

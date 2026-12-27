@@ -901,14 +901,37 @@ var (
 	supportQuestion = regexp.MustCompile(`(?i)^(?:(?:есть |остались )?вопросы|интересны детали|интересуют подробности)$`)
 )
 
-// A service can name its product and put the price/contact on the next
-// line. End a cited job before either half of a new offer is removed.
-var serviceVoice = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:сделаю|разработаю|создам|настрою|напишу|сверстаю|оформлю|смонтирую|пополняю|пополню|подниму)(?:[^\pL]|$)`)
+// Match dependent parts of a vacancy, not arbitrary text following
+// one. In particular a commercial offer in another category can start
+// on a new line and put its destination on a later one.
+// Apply the condition to the subject of the clause. An unrelated ad
+// can also mention a daily rate or experience later in the sentence.
+var jobCondition = regexp.MustCompile(`(?i)^[\p{So}\s]*(?:` +
+	`(?:(?:свободн|гибк|удобн|сменн|индивидуальн)\pL* )?(?:график\pL*|смен[аыу])|(?:частичн\pL* |полн\pL* )?занятост\pL*|` +
+	`(?:выгодные |отличные )?условия|удал[её]н\pL*|работать|(?:можно |работа )?(?:совмещать|из дома|с телефона)|` +
+	`(?:(?:можно |работа )?без |никаких )?(?:опыт\pL*|вложени\pL*|обучени\pL*|регистрации|предоплаты|собеседовани\pL*)|` +
+	`(?:нужен|необходим|понадобится|достаточно) (?:только )?(?:телефон|смартфон|компьютер|ноутбук)|` +
+	`(?:(?:всего|от|до|по|только) )?(?:(?:\d+(?:[-–—]\d+)?|[\pL]+) (?:час\pL*|дней|смен\pL*|лет)|18\+)|` +
+	`(?:в|за) (?:смену|день|час|неделю|месяц)|ежедневно|(?:ежедневн\pL* |еженедельн\pL* )?(?:плата|оплата|доход|выплаты?|расч[её]т|зарплата|зп|з/п)` +
+	`)(?:$|[^\pL])`)
 
-// A pay verb or an inbox instruction can be part of a quoted vacancy.
-// They do not, on their own, establish an independent advertiser.
-var jobPaymentOrContact = regexp.MustCompile(`(?i)^(?:(?:платим|плачу) (?:от |до |по )?(?:\d|[₽$€])|` +
-	contactInvitation + ` (?:к нам |ко мне )?(?:` + inbox + `|` + salesHandle + `)(?:$|[^\pL]))`)
+var jobRate = regexp.MustCompile(`(?i)^(?:(?:платим|плачу|выплаты?|ставка|оплата|аванс|доход|зарплата|заработок|зп|з/п)[: —–-]+)?(?:от |до |по )?` + salesPrice + `(?:$|[^\pL\pN])`)
+var jobContact = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?|(?:на)?писать|` + contactInvitation +
+	`) (?:к нам |ко мне |мне |нам )?(?:` + inbox + `|` + salesHandle + `)(?:$|[, ]+)`)
+
+func jobDetail(s string) bool {
+	if ownTrade.MatchString(s) || saleLabel.MatchString(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) {
+		return false
+	}
+	term := !sellerVoice.MatchString(s) && (reportJob.MatchString(s) || jobCondition.MatchString(s))
+	if !term && !jobContact.MatchString(s) && !jobRate.MatchString(s) {
+		return false
+	}
+	// A shared phrase such as "пишите в ЛС" cannot attribute another
+	// independently recognized commercial offer to the quoted employer.
+	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: s})
+	return signalScore(signal) < .9 || jobSignal(signal)
+}
 
 var earningsQuestion = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарабат\pL*|доход\pL*|деньги|денег|свободное время)(?:[^\pL]|$)`)
 var newSpeaker = regexp.MustCompile(`(?i)^[\s\p{So}]*(?:(?:но|а|зато|теперь|кстати)[,\s]+)*(?:я|мы|мне|нам|мой|наш|у меня|у нас)(?:[^\pL]|$)`)
@@ -929,14 +952,15 @@ func (p reportedPassage) continues(sentence string) bool {
 	// Do not infer a new seller from a schedule, a daily rate or a DM
 	// instruction. A new hiring statement, product or first-person sale
 	// is screened separately. Moderator requests delimit passages.
-	if p.jobDetails && !hiringVoice.MatchString(s) && !ownTrade.MatchString(s) &&
-		(!sellerVoice.MatchString(s) || jobPaymentOrContact.MatchString(s)) &&
-		!saleLabel.MatchString(s) && !serviceVoice.MatchString(s) &&
-		!reportAccount.MatchString(s) && !reportVPN.MatchString(s) {
-		return true
+	if p.jobDetails || p.lead.job {
+		if hiringVoice.MatchString(s) {
+			return p.lead.job
+		}
+		if jobDetail(s) {
+			return true
+		}
 	}
-	if (p.lead.job && (hiringVoice.MatchString(s) || (reportJob.MatchString(s) && !ownTrade.MatchString(s)))) ||
-		(p.lead.account && reportAccount.MatchString(s)) {
+	if p.lead.account && reportAccount.MatchString(s) {
 		return true
 	}
 	if p.lead.vpn && (detection.ContinuesVPNPitch(s) || reportedActivation.MatchString(s)) {
@@ -955,13 +979,19 @@ func activationLead(sentence string) bool {
 }
 
 // A reference such as "он пишет о работе" does not begin a quote.
-func introducesJob(tail string) bool {
+func introducedListing(tail string) string {
 	sep := speechBreak.FindStringIndex(tail)
 	if sep == nil {
-		return false
+		return ""
 	}
-	listing := strings.TrimLeft(tail[sep[0]:], ":;,—–- \t\r\n")
-	return reportJob.MatchString(listing) || hiringVoice.MatchString(listing)
+	return strings.TrimLeft(tail[sep[0]:], ":;,—–- \t\r\n")
+}
+
+func introducesJob(tail string) bool {
+	listing := introducedListing(tail)
+	return hiringVoice.MatchString(listing) ||
+		(!reportVPN.MatchString(listing) && !reportAccount.MatchString(listing) &&
+			(reportJob.MatchString(listing) || jobCondition.MatchString(listing)))
 }
 
 func (p *reportedPassage) prefix(sentence string) int {
@@ -990,15 +1020,26 @@ func (p *reportedPassage) prefix(sentence string) int {
 	}
 	p.active = prefix > 0 && prefix == len(sentence)
 	if !p.active {
-		p.jobDetails = false
-	} else if _, end := detection.OfferAttribution(sentence); end >= 0 {
-		p.jobDetails = introducesJob(sentence[end:])
-	} else if p.lead.job && (reportJob.MatchString(sentence) || hiringVoice.MatchString(sentence)) {
-		p.jobDetails = true
+		*p = reportedPassage{}
+		return prefix
 	}
-	p.lead = reportTopics{}
-	if p.active && !invitationVerb.MatchString(sentence) {
+	// A heading can describe the job before the hiring sentence. Keep
+	// that opening until the first recruitment or contact instruction.
+	if _, end := detection.OfferAttribution(sentence); end >= 0 {
 		p.lead = introducedTopic(sentence)
+		p.jobDetails = introducesJob(sentence[end:])
+		if p.jobDetails {
+			listing := introducedListing(sentence[end:])
+			p.lead.job = !hiringVoice.MatchString(listing) && !reportContact.MatchString(listing)
+		}
+	} else if p.lead.job && (reportJob.MatchString(sentence) || hiringVoice.MatchString(sentence) || jobCondition.MatchString(sentence)) {
+		p.jobDetails = true
+		p.lead.job = !hiringVoice.MatchString(sentence) && !reportContact.MatchString(sentence)
+	} else {
+		p.lead = reportTopics{}
+	}
+	if invitationVerb.MatchString(sentence) {
+		p.lead = reportTopics{}
 	}
 	return prefix
 }
