@@ -35,6 +35,7 @@ const (
 // Outcome groups the terminal state and the evidence that produced it.
 type Outcome struct {
 	State       TerminalState
+	Target      ActionTarget
 	Input       InputFeatures
 	Signals     []detection.Signal
 	Decision    Decision
@@ -330,11 +331,14 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	}
 	actionTarget := target.actionTarget()
 	if p.behaviorStore != nil && actionTarget.Kind == TargetMessage && actionTarget.UserID > 0 &&
-		(message.Text != "" || message.Caption != "") {
+		(message.Text != "" || message.Caption != "" || message.OCRText != "") {
 		stats, err := p.behaviorStore.ObserveMessage(ctx, event, actionTarget, message)
 		if err != nil {
 			signals = append(signals, behaviorErrorSignal())
 		} else {
+			if localWarning || !detection.IsCoordinatedDuplicateCandidate(message) {
+				stats.CrossAuthorDuplicates = 0
+			}
 			signals = append(signals, p.behavior.Analyze(stats))
 		}
 	}
@@ -566,6 +570,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	}
 	if err := p.store.RecordTerminal(ctx, event, Outcome{
 		State:       state,
+		Target:      actionTarget,
 		Input:       inputFeatures(event.Payload, message),
 		Signals:     signals,
 		Decision:    decision,

@@ -31,6 +31,9 @@ func operationalAlerts(queueSlow, queueUnavailable bool, stats postgresstore.Ope
 	if stats.ModelErrors >= 3 || modelRetries >= 3 {
 		alerts = append(alerts, operationsAlert{"classification", "Модель распознавания неоднократно вернула ошибку. Часть сообщений может ждать повторной или ручной проверки."})
 	}
+	if stats.FailedReviews > 0 {
+		alerts = append(alerts, operationsAlert{"review_delivery", fmt.Sprintf("Не удалось доставить карточки проверки модератору: %d. Бот повторит доставку; если карточки не приходят, отправьте /start или перепривяжите группу через /link.", stats.FailedReviews)})
+	}
 	return alerts
 }
 
@@ -123,6 +126,11 @@ func (group *operationsGroup) report(poll context.Context, slow, unavailable boo
 		if err == nil {
 			if alert.kind == "classification" {
 				group.seenModelRetries = modelRetries
+			}
+			if alert.kind == "review_delivery" {
+				if _, recoverErr := store.RecoverFailedReviewsForChat(poll, chatID, stats.ModeratorID, 3); recoverErr != nil {
+					slog.Warn("cannot recover failed moderation review cards", "error", recoverErr)
+				}
 			}
 			continue
 		}

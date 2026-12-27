@@ -144,3 +144,35 @@ func TestReviewCallbackRejectsOthersAndIsIdempotent(t *testing.T) {
 		t.Fatalf("callback acknowledgments = %q", client.answers)
 	}
 }
+
+type recoveryStoreStub struct {
+	commandStoreStub
+	recoveredModerators []int64
+}
+
+func (s *recoveryStoreStub) RecoverFailedReviewsForModerator(_ context.Context, _ string, moderatorID int64) (int, error) {
+	s.recoveredModerators = append(s.recoveredModerators, moderatorID)
+	return 1, nil
+}
+
+func TestPrivateStartAndStatusRecoverFailedReviews(t *testing.T) {
+	store := &recoveryStoreStub{}
+	client := &callbackClientStub{}
+	p, err := NewProcessor(&recordingStore{}, &profileFetcherStub{}, detection.NewProfileDetector())
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewCommandRouter(store, client, p, 0, "valid_bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"/start", "/status"} {
+		payload := fmt.Sprintf(`{"message":{"message_id":10,"from":{"id":77},"chat":{"id":77,"type":"private"},"text":%q}}`, cmd)
+		if err := router.Process(context.Background(), telegramEvent(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(store.recoveredModerators) != 2 || store.recoveredModerators[0] != 77 || store.recoveredModerators[1] != 77 {
+		t.Fatalf("recovered moderators = %v", store.recoveredModerators)
+	}
+}

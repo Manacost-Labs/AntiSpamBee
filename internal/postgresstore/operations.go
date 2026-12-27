@@ -3,6 +3,9 @@ package postgresstore
 import (
 	"context"
 	"time"
+
+	"antispambee/internal/detection"
+	"antispambee/internal/moderation"
 )
 
 type OperationsStatus struct {
@@ -10,6 +13,7 @@ type OperationsStatus struct {
 	FailedActions   int
 	RetryingActions int
 	ModelErrors     int
+	FailedReviews   int
 }
 
 func (s *Store) OperationsStatus(ctx context.Context, chatID int64) (OperationsStatus, error) {
@@ -21,8 +25,21 @@ func (s *Store) OperationsStatus(ctx context.Context, chatID int64) (OperationsS
 		(SELECT count(*) FROM detector_signals s WHERE s.detector='model.message_advertising'
 			AND s.status='ERROR' AND s.created_at>=now()-interval '5 minutes'
 			AND (EXISTS (SELECT 1 FROM moderation_evidence e WHERE e.event_id=s.event_id AND e.chat_id=$1)
-			  OR EXISTS (SELECT 1 FROM message_activity a WHERE a.event_id=s.event_id AND a.chat_id=$1)))`, chatID).
-		Scan(&status.ModeratorID, &status.FailedActions, &status.RetryingActions, &status.ModelErrors)
+			  OR EXISTS (SELECT 1 FROM message_activity a WHERE a.event_id=s.event_id AND a.chat_id=$1))),
+		(SELECT count(DISTINCT r.event_id)
+			FROM moderation_reviews r
+			JOIN moderation_evidence e ON e.event_id = r.event_id
+			JOIN moderation_decisions d ON d.event_id = r.event_id
+			JOIN moderation_command_reply_outbox o ON o.event_id = r.event_id
+			WHERE e.chat_id = $1 AND e.expires_at > now() AND r.verdict IS NULL
+			  AND d.authorization_reason NOT IN ($2, $3)
+			  AND o.status = 'FAILED' AND o.updated_at >= now() - interval '24 hours'
+			  AND NOT EXISTS (
+				SELECT 1 FROM moderation_command_reply_outbox o2
+				WHERE o2.event_id = r.event_id
+				  AND o2.status IN ('PENDING', 'CLAIMED', 'RETRYABLE', 'SENT')
+			  ))`, chatID, detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable).
+		Scan(&status.ModeratorID, &status.FailedActions, &status.RetryingActions, &status.ModelErrors, &status.FailedReviews)
 	return status, err
 }
 

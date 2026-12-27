@@ -24,6 +24,10 @@ type commandStore interface {
 	ListModerationHistory(context.Context, string, int64) ([]HistoryEntry, error)
 }
 
+type reviewRecoveryStore interface {
+	RecoverFailedReviewsForModerator(context.Context, string, int64) (int, error)
+}
+
 type commandTelegram interface {
 	GetChatMemberStatus(context.Context, int64, int64) (string, error)
 	GetChatTitle(context.Context, int64) (string, error)
@@ -83,6 +87,9 @@ func (r *CommandRouter) Process(ctx context.Context, event events.TelegramUpdate
 	case "start", "help":
 		if err := r.recordCommand(ctx, event, nil); err != nil {
 			return err
+		}
+		if command.ChatType == "private" && command.SenderID > 0 {
+			r.recoverModeratorReviews(ctx, event.TenantID, command.SenderID)
 		}
 		return r.telegram.SendMessageWithURLButton(
 			ctx, command.ChatID, commandHelp(), "➕ Добавить в группу", r.addToGroupURL,
@@ -215,6 +222,7 @@ func (r *CommandRouter) handlePersonalStatus(ctx context.Context, event events.T
 	if err := r.recordCommand(ctx, event, nil); err != nil {
 		return err
 	}
+	r.recoverModeratorReviews(ctx, event.TenantID, command.SenderID)
 	if len(policies) == 0 {
 		return r.telegram.SendMessage(ctx, command.ChatID, "У вас пока нет подключённых групп. Добавьте бота в группу как администратор.")
 	}
@@ -230,6 +238,16 @@ func (r *CommandRouter) handlePersonalStatus(ctx context.Context, event events.T
 		))
 	}
 	return r.telegram.SendMessage(ctx, command.ChatID, strings.Join(lines, "\n"))
+}
+
+func (r *CommandRouter) recoverModeratorReviews(ctx context.Context, tenantID string, moderatorID int64) {
+	recovery, ok := r.store.(reviewRecoveryStore)
+	if !ok || tenantID == "" || moderatorID <= 0 {
+		return
+	}
+	if _, err := recovery.RecoverFailedReviewsForModerator(ctx, tenantID, moderatorID); err != nil {
+		slog.Warn("recover failed review cards for moderator", "error", err)
+	}
 }
 
 func botAddedToCommunity(payload json.RawMessage) (int64, int64, bool) {
