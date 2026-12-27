@@ -100,3 +100,25 @@ func TestReviewDeliveryChecksCurrentAdministratorAndAttachesButtons(t *testing.T
 		})
 	}
 }
+
+type noticeRepoStub struct{ repositoryStub }
+
+func (*noticeRepoStub) PendingReviewForModerator(context.Context, string, string, int64) (moderation.ReviewCase, bool, error) {
+	return moderation.ReviewCase{Target: moderation.ActionTarget{Kind: moderation.TargetMessage, ChatID: -1001, MessageID: 7}}, true, nil
+}
+func TestPostFromChannelSendsOnlyANoticeToCurrentAdmin(t *testing.T) {
+	for _, status := range []string{"administrator", "member"} {
+		repo := &noticeRepoStub{repositoryStub: repositoryStub{commandReplyFound: true, commandReply: moderation.ClaimedCommandReply{Attempts: 1, Reply: moderation.CommandReply{ChatID: 91, Text: "Объявление", ReviewEventID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}}}}
+		tg := &reviewTelegramStub{telegramStub: telegramStub{memberStatus: status}}
+		w, err := New(repo, tg, "sender-check")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.RunOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(tg.buttons) > 0 || (len(tg.messages) == 1) != (status == "administrator") {
+			t.Fatalf("status=%s buttons=%v messages=%v", status, tg.buttons, tg.messages)
+		}
+	}
+}

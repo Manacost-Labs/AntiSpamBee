@@ -50,6 +50,8 @@ type Signal struct {
 
 // Profile contains optional Telegram profile context.
 type Profile struct {
+	// Screen names locally. Only an offer excerpt belongs in review evidence.
+	DisplayName     string `json:"-"`
 	Username        string
 	Bio             string
 	PersonalChannel *PersonalChannel
@@ -61,7 +63,14 @@ type PersonalChannel struct {
 	Username           string
 	Description        string
 	RecentPosts        []string
+	RecentPostHasLink  []bool   `json:",omitempty"`
 	RecentPostImageIDs []string `json:"-"`
+}
+
+// PostHasLink reports a Telegram text_link without treating the destination
+// as words from the author. Older snapshots have no link flags.
+func (c *PersonalChannel) PostHasLink(index int) bool {
+	return c != nil && index >= 0 && index < len(c.RecentPostHasLink) && c.RecentPostHasLink[index]
 }
 
 // ProfileDetector detects advertising hidden in a user's personal channel.
@@ -83,13 +92,14 @@ func (d *ProfileDetector) Analyze(profile Profile) Signal {
 	base := Signal{
 		SchemaVersion:   "1",
 		Detector:        "profile.personal_channel",
-		DetectorVersion: "profile-v3",
+		DetectorVersion: "profile-v4",
 		Category:        "spam.profile",
 		ReasonCodes:     []string{},
 		MatchedRules:    []string{},
 		CreatedAt:       d.now().UTC(),
 	}
-	if profile.PersonalChannel == nil && strings.TrimSpace(profile.Bio) == "" {
+	excerpt, offerReasons := profileOffer(profile)
+	if excerpt == "" && profile.PersonalChannel == nil && strings.TrimSpace(profile.Bio) == "" {
 		base.Status = StatusMissing
 		base.Severity = SeverityInfo
 		base.ReasonCodes = []string{ReasonNoPersonalChannel}
@@ -203,9 +213,6 @@ func (d *ProfileDetector) Analyze(profile Profile) Signal {
 		rules = append(rules, adultRule)
 	}
 	profileHasLink := containsLikelyLink(rawText)
-	if profile.PersonalChannel != nil && profile.PersonalChannel.Username != "" {
-		profileHasLink = true
-	}
 	commercialScore, commercialReasons, commercialRules := detectCommercialPromotion(
 		combinedText,
 		profileHasLink,
@@ -235,6 +242,12 @@ func (d *ProfileDetector) Analyze(profile Profile) Signal {
 			reasons = appendUnique(reasons, ReasonAdvertisingChannel)
 		}
 		rules = append(rules, restrictedRules...)
+	}
+	if excerpt != "" {
+		score = max(score, .95)
+		base.EvidenceExcerpt = excerpt
+		reasons = appendUnique(reasons, offerReasons...)
+		rules = append(rules, "PROFILE_DIRECT_OFFER")
 	}
 	if score > 1 {
 		score = 1
@@ -306,11 +319,15 @@ func containsToken(value, token string) bool {
 	return false
 }
 
+// A single message can require hundreds of token comparisons.
+// strings.Replacer builds its lookup table once and supports concurrent use.
+var confusableLetters = strings.NewReplacer(
+	"a", "а", "c", "с", "e", "е", "o", "о", "p", "р", "x", "х",
+	"y", "у", "k", "к", "m", "м", "t", "т", "b", "в", "h", "н",
+)
+
 func foldConfusables(value string) string {
-	return strings.NewReplacer(
-		"a", "а", "c", "с", "e", "е", "o", "о", "p", "р", "x", "х",
-		"y", "у", "k", "к", "m", "м", "t", "т", "b", "в", "h", "н",
-	).Replace(value)
+	return confusableLetters.Replace(value)
 }
 
 func severityFor(score float64) Severity {
@@ -344,4 +361,49 @@ func profileCoverage(profile Profile) float64 {
 		return 0.5
 	}
 	return coverage
+}
+
+// profileOffer keeps the local hint review-only. A link in a different
+// post, an unrelated username or a channel title cannot complete a deal.
+func profileOffer(profile Profile) (string, []string) {
+	fields := []string{profile.Bio, profile.DisplayName}
+	c := profile.PersonalChannel
+	if c != nil {
+		fields = append(fields, c.Description, c.Title)
+	}
+	firstPost := len(fields)
+	if c != nil {
+		fields = append(fields, c.RecentPosts...)
+	}
+	for i, raw := range fields {
+		if raw == "" || IsAdDiscussion(MessageContent{Text: raw}) {
+			continue
+		}
+		link := containsLikelyLink(raw) || c.PostHasLink(i-firstPost)
+		reasons := []string{}
+		if deal := offeredDeal(raw, link); deal != "" {
+			reasons = []string{ReasonCommercialPromotion, deal}
+		} else if score, why, _ := detectCompactOffers(raw, link, "PROFILE_"); score >= .9 {
+			reasons = why
+		} else if shortSolicitation(raw, link) {
+			reasons = []string{ReasonCommercialPromotion, ReasonShortSolicitation}
+		} else if raw == profile.DisplayName {
+			// Display names are deliberately excluded from combinedText.
+			// Apply the same rules locally without lending a name another
+			// field's contact details or authorizing action on the name.
+			if score, why, _ := detectCommercialPromotion(raw, link, "PROFILE_"); score >= .9 {
+				reasons = why
+			} else if score, why, _ := detectRestrictedPromotion(raw, link, "PROFILE_"); score >= .9 {
+				reasons = why
+			}
+		}
+		if len(reasons) > 0 {
+			r := []rune(raw)
+			return string(r[:min(len(r), 300)]), reasons
+		}
+	}
+	if vpnPriceHandle.MatchString(profile.Username) {
+		return profile.Username, []string{ReasonCommercialPromotion, ReasonVPNPromotion}
+	}
+	return "", nil
 }

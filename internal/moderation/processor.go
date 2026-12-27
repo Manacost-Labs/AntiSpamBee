@@ -91,6 +91,10 @@ type imageTextExtractor interface {
 	ExtractText(context.Context, string) (string, error)
 }
 
+type localMediaExtractor interface {
+	ExtractMedia(context.Context, string, string) (string, error)
+}
+
 type behaviorStore interface {
 	ObserveMessage(context.Context, events.TelegramUpdate, ActionTarget, detection.MessageContent) (detection.BehaviorStats, error)
 }
@@ -241,6 +245,32 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 			}
 		}
 	}
+	var mediaHint *detection.Signal
+	localWarning := false
+	if reader, ok := p.imageText.(localMediaExtractor); ok && slices.Contains(p.operationsChatIDs, target.ChatID) {
+		if kind, id := attachment.LocalMedia(); id != "" {
+			recognized, err := reader.ExtractMedia(ctx, kind, id)
+			if err != nil {
+				failure := ocrErrorSignal()
+				failure.Detector = "media." + kind
+				failure.DetectorVersion = "local-extraction-v1"
+				ocrFailureSignal = &failure
+			} else if recognized != "" {
+				localWarning = detection.IsAdDiscussion(detection.MessageContent{Text: recognized})
+				if localWarning {
+					messageSignal.EvidenceCoverage = 0
+				}
+				if p.messages.MediaOffer(recognized) {
+					// Recognizer output is deliberately excluded from model input,
+					// review excerpts and evidence. Only a hint survives the scan.
+					score, confidence := .90, .50
+					mediaHint = &detection.Signal{SchemaVersion: "1", Detector: "media." + kind, DetectorVersion: "local-extraction-v1", Category: "spam.advertising",
+						Status: detection.StatusAvailable, Score: &score, Confidence: &confidence, Severity: detection.SeverityMedium,
+						ReasonCodes: []string{"POSSIBLE_MEDIA_PROMOTION"}, MatchedRules: []string{"LOCAL_MEDIA_OFFER"}, CreatedAt: time.Now().UTC()}
+				}
+			}
+		}
+	}
 	profileSignal := p.detector.Analyze(detection.Profile{})
 	profileContext := detection.Profile{}
 	var profileFetchErr error
@@ -253,10 +283,22 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 			profileFetchErr = err
 			profileSignal.Status = detection.StatusError
 			profileSignal.ReasonCodes = []string{detection.ReasonProfileFetchFailed}
-		} else {
-			profileContext = profile
-			profileSignal = p.detector.Analyze(profile)
 		}
+		if profile.DisplayName == "" {
+			profile.DisplayName = target.DisplayName
+		}
+		if profile.Username == "" {
+			profile.Username = target.Username
+		}
+		if err == nil || profile.DisplayName != "" || profile.Username != "" || profile.Bio != "" {
+			profileContext = profile
+			local := p.detector.Analyze(profile)
+			if err == nil || signalScore(local) >= .9 {
+				profileSignal = local
+			}
+		}
+		// Display names are not model input or part of the stored profile.
+		profileContext.DisplayName = ""
 	}
 	channelSignal := p.channels.Analyze(profileContext)
 	signals := []detection.Signal{messageSignal, profileSignal, channelSignal, p.channels.AnalyzeProhibited(profileContext)}
@@ -274,7 +316,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		}
 	}
 	knownMessageAuthor := actionTarget.Kind == TargetMessage && actionTarget.UserID > 0
-	confirmedOffer := knownMessageAuthor &&
+	confirmedOffer := knownMessageAuthor && !isShortPitch(messageSignal) &&
 		signalScore(messageSignal) >= .90 && messageSignal.EvidenceCoverage >= .50 &&
 		(slices.Contains(messageSignal.ReasonCodes, detection.ReasonRecruitmentSpam) ||
 			slices.Contains(messageSignal.ReasonCodes, detection.ReasonEducationDocumentOffer))
@@ -284,7 +326,20 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	useSemantic := (p.semantic != nil || useContent) && !confirmedOffer
 	var checkedContent *detection.SemanticAdContent
 	textFallbackClear := false
+	discussion := localWarning || detection.IsAdDiscussion(message)
 	addSemanticSignal := func() {
+		// A STRICT-only channel can defer classification until policy is known.
+		// The same quote protection must apply on both invocation paths.
+		start := len(signals)
+		if discussion {
+			defer func() {
+				for i := start; i < len(signals); i++ {
+					if signals[i].Detector == detection.SemanticMessageDetector || signals[i].Detector == "model.jev_advertising" {
+						signals[i].EvidenceCoverage = 0
+					}
+				}
+			}()
+		}
 		input := detection.SemanticAdContent{Message: message, Profile: profileContext}
 		if !useContent {
 			signals = append(signals, p.semantic.AnalyzeAdvertising(ctx, input))
@@ -326,12 +381,19 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	// could recover the missing profile or message evidence. Keep independent
 	// signals in the retry decision, including strong Jev fallback evidence.
 	retryRisk := preliminary.RiskScore
-	if isShortPitch(messageSignal) {
-		preliminaryInput.Signals = slices.DeleteFunc(slices.Clone(signals), isShortPitch)
+	if isShortPitch(messageSignal) || profileSignal.EvidenceExcerpt != "" {
+		preliminaryInput.Signals = slices.DeleteFunc(slices.Clone(signals), func(s detection.Signal) bool {
+			return isShortPitch(s) || s.Detector == "profile.personal_channel" && s.EvidenceExcerpt != ""
+		})
 		retryRisk = p.decisions.Decide(preliminaryInput).RiskScore
 	}
 	if profileFetchErr != nil && retryRisk < 0.90 && isRetryableProfileError(profileFetchErr) {
 		return fmt.Errorf("fetch Telegram profile for moderation: %w", profileFetchErr)
+	}
+	if mediaHint != nil {
+		signals = append(signals, *mediaHint)
+		preliminaryInput.Signals = signals
+		preliminary = p.decisions.Decide(preliminaryInput)
 	}
 	isProtected := target.isAdminOrigin()
 	automaticActionsDisabled := false
@@ -340,7 +402,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	policy := CommunityPolicy{ChatID: target.ChatID, ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true}
 	operations := knownMessageAuthor && slices.Contains(p.operationsChatIDs, target.ChatID)
 	var indicators []CampaignIndicator
-	if operations && !detection.IsPromotionWarning(message.Text+" "+message.Caption+" "+message.OCRText) {
+	if operations && !discussion {
 		indicators = campaignIndicators(p.campaignKey, message, attachment.StableImageID())
 	}
 	needsReviewPolicy := operations && (len(indicators) > 0 || ocrFailureSignal != nil || slices.ContainsFunc(signals, func(signal detection.Signal) bool {
@@ -430,6 +492,11 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 				MatchedRules: kinds, CreatedAt: time.Now().UTC()})
 		}
 	}
+	// For unlinked channels Telegram supplies no actionable user ID.
+	// Let the bound group administrator inspect the post without buttons.
+	channelNotice := actionTarget.Kind == TargetMessage && target.SenderChatID != 0 &&
+		(target.ChatType == "group" || target.ChatType == "supergroup") &&
+		!isProtected && slices.Contains(p.operationsChatIDs, target.ChatID)
 	state := terminalStateFor(decision.AuthorizedAction)
 	actions := []ActionRequest{}
 	if isAutomaticAction(decision.AuthorizedAction) {
@@ -455,7 +522,7 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		Decision:    decision,
 		Actions:     actions,
 		Evidence:    evidence,
-		QueueReview: operations && decision.NeedsModeratorReview(),
+		QueueReview: (operations || channelNotice) && decision.NeedsModeratorReview(),
 	}); err != nil {
 		return fmt.Errorf("record terminal moderation state: %w", err)
 	}
@@ -748,15 +815,25 @@ func behaviorErrorSignal() detection.Signal {
 }
 
 func messageContent(payload json.RawMessage) detection.MessageContent {
-	type entity struct {
-		Type string `json:"type"`
-		URL  string `json:"url"`
-	}
 	type message struct {
-		Text            string   `json:"text"`
-		Caption         string   `json:"caption"`
-		Entities        []entity `json:"entities"`
-		CaptionEntities []entity `json:"caption_entities"`
+		Text            string          `json:"text"`
+		Caption         string          `json:"caption"`
+		Entities        []messageEntity `json:"entities"`
+		CaptionEntities []messageEntity `json:"caption_entities"`
+		Reply           reportOrigin    `json:"reply_to_message"`
+		Poll            *struct {
+			Question string `json:"question"`
+			Options  []struct {
+				Text string `json:"text"`
+			} `json:"options"`
+			Explanation string `json:"explanation"`
+		} `json:"poll"`
+		Markup struct {
+			Buttons [][]struct {
+				Text string `json:"text"`
+				URL  string `json:"url"`
+			} `json:"inline_keyboard"`
+		} `json:"reply_markup"`
 	}
 	var update struct {
 		Message               *message `json:"message"`
@@ -782,11 +859,33 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 		if candidate == nil {
 			continue
 		}
+		remaining, entities, sharedText := authoredContent(candidate.Text, candidate.Reply, candidate.Entities)
+		caption, captionEntities, sharedCaption := authoredContent(candidate.Caption, candidate.Reply, candidate.CaptionEntities)
 		content := detection.MessageContent{
-			Text:    candidate.Text,
-			Caption: candidate.Caption,
+			Text:               remaining,
+			Caption:            caption,
+			SharedReportPrefix: sharedText || sharedCaption,
 		}
-		for _, entity := range append(candidate.Entities, candidate.CaptionEntities...) {
+		var extras []string
+		if poll := candidate.Poll; poll != nil {
+			extras = append(extras, poll.Question, poll.Explanation)
+			for _, o := range poll.Options {
+				extras = append(extras, o.Text)
+			}
+		}
+		for _, row := range candidate.Markup.Buttons {
+			for _, button := range row {
+				extras = append(extras, button.Text)
+				if button.URL != "" {
+					content.URLs = appendUniqueURL(content.URLs, button.URL)
+				}
+			}
+		}
+		if len(extras) > 0 {
+			content.Text = strings.TrimSpace(content.Text + "\n" + strings.Join(extras, "\n"))
+			content.Structured = true
+		}
+		for _, entity := range append(entities, captionEntities...) {
 			if entity.Type == "blockquote" || entity.Type == "expandable_blockquote" {
 				content.HasBlockquote = true
 			}
@@ -797,7 +896,7 @@ func messageContent(payload json.RawMessage) detection.MessageContent {
 				}
 			}
 		}
-		for _, extracted := range extractURLs(candidate.Text + " " + candidate.Caption) {
+		for _, extracted := range extractURLs(content.Text + " " + content.Caption) {
 			content.URLs = appendUniqueURL(content.URLs, extracted)
 		}
 		content.HasLink = content.HasLink || len(content.URLs) > 0
@@ -828,14 +927,15 @@ func appendUniqueURL(values []string, value string) []string {
 }
 
 type moderationTarget struct {
-	ChatID             int64
-	UserID             int64
-	MessageID          int64
-	MessageDate        int64
-	ChatType           string
-	SenderChatID       int64
-	IsAutomaticForward bool
-	Kind               TargetKind
+	DisplayName, Username string
+	ChatID                int64
+	UserID                int64
+	MessageID             int64
+	MessageDate           int64
+	ChatType              string
+	SenderChatID          int64
+	IsAutomaticForward    bool
+	Kind                  TargetKind
 }
 
 func (t moderationTarget) isAdminOrigin() bool {
@@ -857,7 +957,10 @@ func (t moderationTarget) actionTarget() ActionTarget {
 
 func moderationTargetFrom(payload json.RawMessage) moderationTarget {
 	type sender struct {
-		ID int64 `json:"id"`
+		ID       int64  `json:"id"`
+		First    string `json:"first_name"`
+		Last     string `json:"last_name"`
+		Username string `json:"username"`
 	}
 	type chat struct {
 		ID   int64  `json:"id"`
@@ -897,6 +1000,8 @@ func moderationTargetFrom(payload json.RawMessage) moderationTarget {
 		target := moderationTarget{MessageID: messageID, Kind: kind}
 		if senderValue != nil {
 			target.UserID = senderValue.ID
+			target.DisplayName = strings.TrimSpace(senderValue.First + " " + senderValue.Last)
+			target.Username = senderValue.Username
 		}
 		if chatValue != nil {
 			target.ChatID = chatValue.ID

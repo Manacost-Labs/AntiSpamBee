@@ -92,3 +92,15 @@ func TestAdvertisingChannelDetectorConfirmsAdultPromotionFromChannelContext(t *t
 		})
 	}
 }
+
+func TestChannelWarningsProtectAllLocalPaths(t *testing.T) {
+	for _, post := range []string{"> Гарантированная прибыль без риска, пишите в лс", "В ЛС написали: «Гарантированная прибыль без риска, пишите в лс». Это скам?"} {
+		d := NewAdvertisingChannelDetector()
+		p := Profile{PersonalChannel: &PersonalChannel{RecentPosts: []string{post}}}
+		for _, s := range []Signal{d.Analyze(p), d.AnalyzeProhibited(p)} {
+			if s.EvidenceCoverage >= .5 {
+				t.Errorf("%s considered reported offer proof: %q", s.Detector, post)
+			}
+		}
+	}
+}

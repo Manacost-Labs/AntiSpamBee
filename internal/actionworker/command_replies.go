@@ -75,6 +75,9 @@ func (w *Worker) sendReview(ctx context.Context, reply moderation.ClaimedCommand
 	if status != "administrator" && status != "creator" {
 		return errActionCancelled
 	}
+	if review.Target.Kind == moderation.TargetMessage && review.Target.UserID <= 0 {
+		return w.telegram.SendMessage(ctx, chatID, reply.Reply.Text)
+	}
 	return telegram.SendMessageWithCallbackButtons(ctx, chatID, reply.Reply.Text, []telegramapi.CallbackButton{
 		{Text: "Оставить", Data: "review:keep:" + reviewID},
 		{Text: "Удалить как спам", Data: "review:spam:" + reviewID},

@@ -15,7 +15,7 @@ import (
 func enqueueReview(ctx context.Context, tx pgx.Tx, event events.TelegramUpdate, outcome moderation.Outcome) error {
 	evidence := outcome.Evidence
 	if !outcome.QueueReview || !outcome.Decision.NeedsModeratorReview() || evidence == nil || evidence.Target.Kind != moderation.TargetMessage ||
-		evidence.Target.ChatID == 0 || evidence.Target.UserID <= 0 || evidence.Target.MessageID <= 0 || evidence.Protected {
+		evidence.Target.ChatID == 0 || evidence.Target.UserID < 0 || evidence.Target.MessageID <= 0 || evidence.Protected {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO moderation_reviews(event_id) VALUES ($1) ON CONFLICT DO NOTHING`, event.EventID); err != nil {
@@ -32,6 +32,9 @@ func enqueueReview(ctx context.Context, tx pgx.Tx, event events.TelegramUpdate, 
 		content = string(runes[:900]) + "…"
 	}
 	text := fmt.Sprintf("Сообщение на проверку\nГруппа %d, сообщение %d\n\n%s\n\nПричина: %s", evidence.Target.ChatID, evidence.Target.MessageID, content, reviewReason(outcome.Decision.AuthorizationReason))
+	if evidence.Target.UserID == 0 {
+		text += "\nСообщение отправлено от имени канала. Проверьте его в группе."
+	}
 	if strings.HasPrefix(fmt.Sprint(evidence.Target.ChatID), "-100") {
 		text += fmt.Sprintf("\nhttps://t.me/c/%s/%d", strings.TrimPrefix(fmt.Sprint(evidence.Target.ChatID), "-100"), evidence.Target.MessageID)
 	}
@@ -103,6 +106,7 @@ func (s *Store) ResolveReview(ctx context.Context, tenant, eventID string, moder
 		JOIN community_policies p ON p.tenant_id=e.tenant_id AND p.chat_id=e.chat_id
 		WHERE r.event_id=e.event_id AND e.event_id=$2 AND e.tenant_id=$1 AND e.expires_at>now()
 		AND p.moderator_chat_id=$3 AND r.verdict IS NULL AND d.authorization_reason NOT IN ($5,$6)
+  AND (e.snapshot->'Target'->>'UserID')::bigint > 0
 		RETURNING e.chat_id,e.message_id,(e.snapshot->'Target'->>'UserID')::bigint`, tenant, eventID, moderatorID, verdict,
 		detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable).Scan(&chatID, &messageID, &userID)
 	if errorsIsNoRows(err) {

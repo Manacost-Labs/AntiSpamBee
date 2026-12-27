@@ -102,7 +102,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		return detection.Profile{}, fmt.Errorf("get Telegram user profile: %w", err)
 	}
 
-	profile := detection.Profile{Username: userChat.Username, Bio: userChat.Bio}
+	profile := detection.Profile{Username: userChat.Username, Bio: userChat.Bio, DisplayName: strings.TrimSpace(userChat.FirstName + " " + userChat.LastName)}
 	if userChat.PersonalChat == nil {
 		return profile, nil
 	}
@@ -111,7 +111,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 	if err := c.call(ctx, "getChat", struct {
 		ChatID int64 `json:"chat_id"`
 	}{ChatID: userChat.PersonalChat.ID}, &channel); err != nil {
-		return detection.Profile{}, fmt.Errorf("get Telegram personal channel: %w", err)
+		return profile, fmt.Errorf("get Telegram personal channel: %w", err)
 	}
 
 	var messages []message
@@ -119,22 +119,40 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		UserID int64 `json:"user_id"`
 		Limit  int   `json:"limit"`
 	}{UserID: userID, Limit: profilePostLimit}, &messages); err != nil {
-		return detection.Profile{}, fmt.Errorf("get Telegram personal channel messages: %w", err)
+		return profile, fmt.Errorf("get Telegram personal channel messages: %w", err)
 	}
 
+	var hiddenLinks []bool
 	posts := make([]string, 0, len(messages))
 	var postImages []string
 	for _, message := range messages {
 		if message.isChannelService() {
 			continue
 		}
-		text := message.Text
-		if text == "" {
-			text = message.Caption
+		raw, entities := message.Text, message.Entities
+		if raw == "" {
+			raw, entities = message.Caption, message.CaptionEntities
+		}
+		text, links := NewTextMask(raw).Unquoted(0, entities)
+		if text == "" && strings.TrimSpace(raw) != "" {
+			// Keep fully quoted posts as counterevidence to a promotional channel.
+			text = "> " + raw
+		}
+		hiddenLink := false
+		for _, e := range links {
+			if e.Type == "text_link" && (strings.HasPrefix(e.URL, "https://") || strings.HasPrefix(e.URL, "http://")) {
+				hiddenLink = true
+			}
 		}
 		// Keep media-only posts: omitting them could make a personal music/photo
 		// channel with one sponsored post look like an advertising-only channel.
 		posts = append(posts, text)
+		if hiddenLink {
+			for len(hiddenLinks) < len(posts)-1 {
+				hiddenLinks = append(hiddenLinks, false)
+			}
+			hiddenLinks = append(hiddenLinks, true)
+		}
 		if imageID := message.BestImageFileID(detection.MaxProfileImageBytes); imageID != "" {
 			for len(postImages) < len(posts)-1 {
 				postImages = append(postImages, "")
@@ -147,6 +165,7 @@ func (c *Client) FetchProfile(ctx context.Context, userID int64) (detection.Prof
 		Username:           firstNonEmpty(channel.Username, userChat.PersonalChat.Username),
 		Description:        channel.Description,
 		RecentPosts:        posts,
+		RecentPostHasLink:  hiddenLinks,
 		RecentPostImageIDs: postImages,
 	}
 	return profile, nil
@@ -594,6 +613,8 @@ type chat struct {
 }
 
 type chatFullInfo struct {
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
 	chat
 	Bio          string `json:"bio"`
 	Description  string `json:"description"`
@@ -601,6 +622,8 @@ type chatFullInfo struct {
 }
 
 type message struct {
+	Entities        []MessageEntity `json:"entities"`
+	CaptionEntities []MessageEntity `json:"caption_entities"`
 	ImageAttachment
 	MessageID          int64             `json:"message_id"`
 	Text               string            `json:"text"`

@@ -4,7 +4,13 @@ import "strings"
 
 // ImageAttachment contains Telegram photos and images sent as documents.
 type ImageAttachment struct {
-	Photo []struct {
+	Video     *ExtraMedia `json:"video"`
+	VideoNote *ExtraMedia `json:"video_note"`
+	Animation *ExtraMedia `json:"animation"`
+	Audio     *ExtraMedia `json:"audio"`
+	Voice     *ExtraMedia `json:"voice"`
+	Sticker   *ExtraMedia `json:"sticker"`
+	Photo     []struct {
 		FileID   string `json:"file_id"`
 		UniqueID string `json:"file_unique_id"`
 		FileSize int64  `json:"file_size"`
@@ -56,9 +62,64 @@ func (attachment *ImageAttachment) BestImageFileID(maxBytes int64) string {
 	if id != "" {
 		return id
 	}
+	// Telegram also represents animations as documents for compatibility.
+	// Keep them out of the photo classifier and use local sampling only.
+	if kind, _ := attachment.LocalMedia(); kind != "" {
+		return ""
+	}
 	if file := attachment.Document; file != nil && strings.HasPrefix(strings.ToLower(file.MIMEType), "image/") &&
 		(maxBytes == 0 || file.FileSize <= maxBytes) {
 		return file.FileID
 	}
 	return ""
+}
+
+// ExtraMedia is a Telegram attachment with a bounded local extraction path.
+type ExtraMedia struct {
+	FileID    string `json:"file_id"`
+	Animated  bool   `json:"is_animated"`
+	Video     bool   `json:"is_video"`
+	Thumbnail *struct {
+		FileID string `json:"file_id"`
+	} `json:"thumbnail"`
+}
+
+func (a *ImageAttachment) LocalMedia() (kind, id string) {
+	if a == nil {
+		return "", ""
+	}
+	for _, v := range []*ExtraMedia{a.Video, a.VideoNote, a.Animation} {
+		if v != nil {
+			return "video", v.FileID
+		}
+	}
+	for _, v := range []*ExtraMedia{a.Voice, a.Audio} {
+		if v != nil {
+			return "audio", v.FileID
+		}
+	}
+	if v := a.Sticker; v != nil {
+		if v.Video {
+			return "video", v.FileID
+		}
+		if v.Animated {
+			if v.Thumbnail == nil {
+				return "", ""
+			}
+			return "sticker", v.Thumbnail.FileID
+		}
+		return "sticker", v.FileID
+	}
+	if doc := a.Document; doc != nil {
+		mime := strings.ToLower(doc.MIMEType)
+		switch {
+		case mime == "application/pdf":
+			return "pdf", doc.FileID
+		case mime == "image/gif" || strings.HasPrefix(mime, "video/"):
+			return "video", doc.FileID
+		case strings.HasPrefix(mime, "audio/"):
+			return "audio", doc.FileID
+		}
+	}
+	return "", ""
 }

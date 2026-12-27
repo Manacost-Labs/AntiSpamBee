@@ -64,7 +64,7 @@ func (r *CommandRouter) processReviewCallback(ctx context.Context, event events.
 		if err != nil {
 			return true, err
 		}
-		if found {
+		if found && !(review.Target.Kind == TargetMessage && review.Target.UserID <= 0) {
 			status, err := r.telegram.GetChatMemberStatus(ctx, review.Target.ChatID, moderatorID)
 			if err != nil {
 				return true, err

@@ -63,7 +63,13 @@ var (
 	// A bare "8к" can be a rating. Require a payment term directly before
 	// abbreviated team rates or an explicit ruble denomination.
 	teamRate     = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` + rublePayment + `|(?:оплата|плачу|платим|заплачу|зарплата|ставка|выплата)[ :—-]+(?:от )?[1-9][0-9]?\s*[кk]) (?:в день|за смену|за день|за час)(?:$|[^\pL])`)
-	negatedPitch = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|нужен|нужны|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
+	negatedPitch = regexp.MustCompile(`(?:^| )не (?:ищем|ищу|предлагаю|плачу|набираем|набираю|ведитесь|верьте)(?:$| )`)
+	negatedNeed  = regexp.MustCompile(`(?:^| )не (?:нужен|нужны|нужна)(?:$| )`)
+	// Scope "не нужны" to the subject of the offer. An optional
+	// requirement in another clause does not negate recruitment.
+	// Only nominative job and product nouns can be the subject of
+	// "не нужны". In "опыт работы курьером" the subject is "опыт".
+	offerSubject = regexp.MustCompile(`(?:^| )(?:(?:курьер|сотрудник|работник|менеджер|специалист)ы?|человек|водитель|водители|люди|ребята|команда|подработка|работа|работенка|заработок|предложени[ея]|ваканси[ия]|реклама|услуг[аи]|впн|vpn)(?: |$)`)
 	// Reports can put the source before or after the quoted text, with
 	// intervening words. Match receipt and reported speech as whole words
 	// so an invitation such as "напишите мне в ЛС" still counts as a pitch.
@@ -76,15 +82,64 @@ var (
 	teamPitch = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:ищу|ищем|набираю|набираем) [1-9][0-9]? (?:человек|человека|людей|ребят)(?:$|[^\pL])`)
 )
 
+func negatesOffer(raw, text string) bool {
+	if negatedPitch.MatchString(text) {
+		return true
+	}
+	if !negatedNeed.MatchString(text) {
+		return false
+	}
+	// Outside an identifiable offer keep the conservative discussion guard.
+	if !offerSubject.MatchString(text) && !vpnSpelling.MatchString(text) &&
+		!containsOfferToken(text, "ищу", "ищем", "набираю", "набираем", "требуются", "требуется", "набор") {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return strings.ContainsRune(".,;:!?…\r\n", r)
+	}) {
+		clause := normalize(part)
+		if !negatedNeed.MatchString(clause) {
+			continue
+		}
+		// The preceding noun matters if the requirement comes after
+		// the pitch without punctuation ("нужны курьеры опыт не нужен").
+		words := strings.Fields(clause)
+		for i, word := range words {
+			if word != "не" || i+1 == len(words) || !negatedNeed.MatchString("не "+words[i+1]) {
+				continue
+			}
+			// Skip pronouns and adverbs between subject and predicate.
+			// "Курьеры больше не нужны" negates the job, while
+			// "опыт курьера больше не нужен" only waives experience.
+			left := i - 1
+			for left >= 0 && containsOfferToken(words[left], "нам", "мне", "никому", "ему", "ей", "вам", "уже", "больше", "теперь", "тоже", "совсем", "более", "вообще") {
+				left--
+			}
+			if left < 0 && i+2 == len(words) {
+				return true // an omitted subject can refer back to the offer
+			}
+			if left >= 0 && (offerSubject.MatchString(words[left]) || vpnSpelling.MatchString(words[left])) {
+				return true
+			}
+			// A modifier may intervene ("не нужен один человек").
+			right := strings.Join(words[i+2:min(i+6, len(words))], " ")
+			if offerSubject.MatchString(right) || vpnSpelling.MatchString(right) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func shortSolicitation(value string, hasLink bool) bool {
 	if len([]rune(value)) > 360 {
 		return false
 	}
-	text := normalize(value)
+	text := normalize(WithoutSalesAssurances(value))
 	// Do not enforce a quoted pitch as if the person reporting it wrote it.
 	if strings.ContainsAny(value, "«“„‘\"") || strings.HasPrefix(strings.TrimSpace(value), ">") ||
 		compactOfferDiscussion(text) || IsPromotionWarning(value) ||
-		negatedPitch.MatchString(text) || reportedPitch.MatchString(text) ||
+		negatesOffer(value, text) || reportedPitch.MatchString(text) ||
 		containsOfferToken(text, "скам", "развод", "спам", "обман", "скамер", "скамеры", "реклама") ||
 		containsAny(text, "кому еще такое", "что делать", "что думаете", "такое сообщение", "такие сообщения",
 			"мошеннич", "мошенник", "разводят", "призовой фонд") {

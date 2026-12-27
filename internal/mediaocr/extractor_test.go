@@ -66,3 +66,27 @@ func TestNewRejectsMissingTesseractExecutable(t *testing.T) {
 		t.Fatal("New() error = nil, want missing executable error")
 	}
 }
+
+func TestMediaExtractorRejectsOversizeOrUnexpectedInput(t *testing.T) {
+	d := &downloaderStub{data: []byte("not a pdf")}
+	e, err := newExtractor(d, Config{MaxBytes: 32}, func(context.Context, string, string) ([]byte, error) {
+		t.Fatal("invalid input reached OCR")
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, ok := any(e).(interface {
+		ExtractMedia(context.Context, string, string) (string, error)
+	})
+	if !ok {
+		t.Fatal("additional Telegram media not supported")
+	}
+	if _, err := media.ExtractMedia(context.Background(), "pdf", "telegram-id"); err == nil || d.maxBytes != 32 {
+		t.Fatal("invalid pdf accepted or incorrect download limit")
+	}
+	d.data = make([]byte, 40)
+	if _, err := media.ExtractMedia(context.Background(), "sticker", "telegram-id"); err == nil {
+		t.Error("oversized sticker accepted")
+	}
+}

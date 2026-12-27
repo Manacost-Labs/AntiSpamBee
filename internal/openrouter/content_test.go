@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"antispambee/internal/detection"
+	"antispambee/internal/telegramapi"
 )
 
 func TestAnalyzeContentValidatesEvidenceOrigin(t *testing.T) {
@@ -262,5 +263,66 @@ func TestAnalyzeContentLive(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProfileWarningsCannotSupplyVerifiedPromotion(t *testing.T) {
+	const msg = "Как подключить VPN для игры? https://example.com"
+	sources := map[string]string{"channel_post_1": msg}
+	if validContentEvidence(detection.SemanticProfileDetector, contentVerdict{Verdict: "advertising", Source: "channel_post_1", Evidence: msg}, sources, nil) {
+		t.Error("verified question as a channel offer")
+	}
+}
+
+func TestChannelImageMustNotOverrideWarningCaption(t *testing.T) {
+	verdict := contentVerdict{Verdict: "advertising", Source: "channel_image_1", Evidence: "Быстрая работа 5000 рублей"}
+	images := []contentImage{{source: "channel_image_1"}}
+	for _, warning := range []string{"В ЛС написали: «Быстрая работа 5000 рублей». Скам?", "> Гарантированная прибыль без риска, пишите в лс"} {
+		sources := map[string]string{"channel_post_1": warning}
+		if validContentEvidence(detection.SemanticProfileDetector, verdict, sources, images) {
+			t.Error("warning image accepted as proof")
+		}
+	}
+}
+
+func TestChannelLinkIsContextOnly(t *testing.T) {
+	sources := contentSources(detection.SemanticAdContent{Profile: detection.Profile{PersonalChannel: &detection.PersonalChannel{
+		RecentPosts: []string{"Новости обновления", "Подключайся к VPN"}, RecentPostHasLink: []bool{false, true},
+	}}})
+	if sources["channel_link_1"] != "" || sources["channel_link_2"] != "present" || sources["channel_post_2"] != "Подключайся к VPN" {
+		t.Fatal("link metadata changed post content or index")
+	}
+	if validContentEvidence(detection.SemanticProfileDetector, contentVerdict{Source: "channel_link_2", Evidence: "Подключайся к VPN"}, sources, nil) {
+		t.Error("mere hyperlink accepted as proof")
+	}
+}
+
+func TestChannelModelSeesOnlyUnquotedOffer(t *testing.T) {
+	const job = "Быстрая работёнка 5000 рублей в ЛС"
+	const vpn = "Бесплатный VPN, подключайся https://example.com"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getChat") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":42,"personal_chat":{"id":-100001}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":[{"text":"Чужие слова\n` + vpn + `","entities":[{"type":"blockquote","offset":0,"length":11}]},{"caption":"Чужие слова\n` + job + `","caption_entities":[{"type":"expandable_blockquote","offset":0,"length":11}]}]}`))
+	}))
+	defer server.Close()
+	client, err := telegramapi.NewClient(telegramapi.ClientConfig{Token: "test", BaseURL: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := client.FetchProfile(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := contentSources(detection.SemanticAdContent{Profile: p})
+	for key, offer := range map[string]string{"channel_post_1": vpn, "channel_post_2": job} {
+		valid := func(q string) bool {
+			return validContentEvidence(detection.SemanticProfileDetector, contentVerdict{Source: key, Evidence: q, Verdict: "advertising"}, sources, nil)
+		}
+		if !valid(offer) || valid("Чужие слова") {
+			t.Errorf("evidence attributed to wrong author: %s", key)
+		}
 	}
 }

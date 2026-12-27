@@ -24,12 +24,14 @@ const (
 
 // MessageContent is the Telegram message content available to text detectors.
 type MessageContent struct {
-	Text          string
-	Caption       string
-	OCRText       string
-	HasLink       bool
-	HasBlockquote bool `json:",omitempty"`
-	URLs          []string
+	Structured         bool `json:",omitempty"`
+	SharedReportPrefix bool `json:",omitempty"`
+	Text               string
+	Caption            string
+	OCRText            string
+	HasLink            bool
+	HasBlockquote      bool `json:",omitempty"`
+	URLs               []string
 }
 
 // MessageAdDetector detects prohibited commercial promotion in messages.
@@ -51,7 +53,7 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	base := Signal{
 		SchemaVersion:   "1",
 		Detector:        "message.commercial_promotion",
-		DetectorVersion: "message-ad-v7",
+		DetectorVersion: "message-ad-v8",
 		Category:        "spam.advertising",
 		ReasonCodes:     []string{},
 		MatchedRules:    []string{},
@@ -80,10 +82,42 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	}
 	reasons = appendUnique(reasons, compactReasons...)
 	rules = append(rules, compactRules...)
-	if score < .90 && !content.HasBlockquote && shortSolicitation(combined, hasLink) {
+	discussion := IsAdDiscussion(content)
+	// Adding a new short match must not demote an independent offer.
+	// An implicit VPN mention (e.g. a trial or tariff without a direct
+	// invitation) is ambiguous when the VPN rule is the only evidence.
+	implicitVPN := len(rules) == 1 && containsString(reasons, ReasonVPNPromotion) &&
+		!explicitVPNPitch(normalize(combined))
+	deal := offeredDeal(combined, hasLink)
+	if implicitVPN {
+		deal = ReasonVPNPromotion
+	}
+	// "150 руб / мес." plus an adjacent activation and address supplies
+	// the same evidence as the ₽ spelling. Never join separate sources.
+	if deal == ReasonVPNPromotion && !discussion && score < .90 {
+		for _, raw := range []string{content.Text, content.Caption} {
+			if _, paidActivation := vpnInvitationSentences(raw); paidActivation {
+				score = .95
+				reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonVPNPromotion)
+				rules = append(rules, "MESSAGE_AD_VPN_01")
+				break
+			}
+		}
+	}
+	if deal != "" && !discussion && (score < .90 || implicitVPN) {
+		score = max(score, .95)
+		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation, deal)
+		rules = append(rules, "MESSAGE_AD_OFFER_"+deal)
+	} else if score < .90 && !content.HasBlockquote && shortSolicitation(combined, hasLink) {
 		score = .95
 		reasons = appendUnique(reasons, ReasonCommercialPromotion, ReasonShortSolicitation)
 		rules = append(rules, "MESSAGE_AD_SHORT_SOLICITATION")
+	}
+	// Text in a poll or keyboard may belong to separate choices.
+	// A short report prefix may combine another user's product with
+	// a request directed at a moderator. Require model corroboration.
+	if (content.Structured || content.SharedReportPrefix) && score >= .90 {
+		reasons = appendUnique(reasons, ReasonShortSolicitation)
 	}
 	confidence := 0.92
 	base.Status = StatusAvailable
@@ -93,9 +127,8 @@ func (d *MessageAdDetector) Analyze(content MessageContent) Signal {
 	base.Severity = severityFor(score)
 	base.ReasonCodes = reasons
 	base.MatchedRules = rules
-	if score >= .9 && IsPromotionWarning(combined) {
+	if score >= .9 && discussion {
 		// Context is ambiguous, not proven benign: retain the risk for review.
-		// A separate semantic detector may still find active promotion.
 		base.EvidenceCoverage = 0
 		base.ReasonCodes = appendUnique(base.ReasonCodes, "POSSIBLE_QUOTATION_OR_WARNING")
 	}
@@ -315,9 +348,10 @@ func detectCommercialPromotion(combined string, hasLink bool, rulePrefix string)
 	channelPromotion := hasLink && containsAny(text, "канал", "группа", "сообщество") && containsAny(text,
 		"подпишись", "подписывайся", "подписывайтесь", "присоединяйся", "присоединяйтесь", "вступай", "вступайте",
 	)
-	shopPromotion := hasLink && containsAny(text, "лучшие цены", "низкие цены", "каталог", "в наличии") && containsAny(text,
-		"цены", "каталог", "заказ", "доставка", "магазин",
-	)
+	// A catalog or an order form alone does not establish a sales pitch.
+	shopPromotion := hasLink && (containsAny(text, "лучшие цены", "низкие цены", "в наличии") &&
+		containsAny(text, "каталог", "заказ", "доставка", "магазин") ||
+		containsAny(text, "каталог товаров", "наш каталог") && containsAny(text, "заказывайте", "доставка", "оформить заказ"))
 	giveawayPromotion := hasLink && containsAny(text, "розыгрыш", "разыгрываем", "выиграй") && containsAny(text,
 		"приз", "подарок", "iphone", "айфон", "забери", "получи",
 	)
@@ -397,4 +431,24 @@ func detectCommercialPromotion(combined string, hasLink bool, rulePrefix string)
 		rules = append(rules, rulePrefix+match.rule)
 	}
 	return score, reasons, rules
+}
+
+// MediaOffer is a local review hint. Speech recognition often spells out
+// currency and abbreviations. Never treat this interpretation as proof.
+func (d *MessageAdDetector) MediaOffer(value string) bool {
+	value = strings.NewReplacer("ви пи эн", "vpn", "вэ пэ эн", "впн", "ви пи н", "vpn").Replace(strings.ToLower(value))
+	content := MessageContent{Text: value}
+	if IsAdDiscussion(content) {
+		return false
+	}
+	signal := d.Analyze(content)
+	if signal.Score != nil && *signal.Score >= .90 {
+		return true
+	}
+	text := normalize(value)
+	return (containsAny(text, "работенк", "работа", "подработк", "ваканси", "заработ") &&
+		containsAny(text, "тысяч", "рублей", "оплата", "в день", "за смену") &&
+		(containsAny(text, "пишите", "пиши", "в личку", "легкая", "быстрая", "в профиле", "подробности", "без вложений") ||
+			containsAny(text, "тысяч рублей", "тысячи рублей") && containsAny(text, "на день", "за день", "в день", "за смену", "за час"))) ||
+		(vpnSpelling.MatchString(text) && containsAny(text, "подключ", "скача", "установ", "бесплатн", "пробн") && containsAny(text, "ссылк", "в профиле", "рублей", "пишите", "в описании"))
 }

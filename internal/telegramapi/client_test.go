@@ -513,3 +513,82 @@ func TestClientSetMyCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestChannelPostRetainsHiddenLinksAndQuoteContext(t *testing.T) {
+	replies := []string{
+		`{"ok":true,"result":{"id":42,"type":"private","personal_chat":{"id":-100001}}}`,
+		`{"ok":true,"result":{"id":-100001,"type":"channel","username":"news"}}`,
+		`{"ok":true,"result":[{"text":"Бесплатный VPN","entities":[{"type":"text_link","url":"https://example.com/ref"}]},{"text":"Новости обновления","entities":[{"type":"text_link","url":"https://example.com/news?nsfw=false"}]},{"caption":"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс","caption_entities":[{"type":"blockquote","offset":0,"length":67}]}]}`,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, replies[0])
+		replies = replies[1:]
+	}))
+	defer server.Close()
+	c, err := NewClient(ClientConfig{Token: "test", BaseURL: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.FetchProfile(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posts := p.PersonalChannel.RecentPosts
+	if len(posts) != 3 || posts[2] != "> Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс" || !detection.IsAdDiscussion(detection.MessageContent{Text: posts[2]}) {
+		t.Fatalf("incorrect post context: %q", posts)
+	}
+	if posts[0] != "Бесплатный VPN" || posts[1] != "Новости обновления" {
+		t.Error("hidden URL became post content")
+	}
+	signal := detection.NewAdvertisingChannelDetector().AnalyzeProhibited(p)
+	if signal.EvidenceCoverage > 0 {
+		t.Error("keywords in the URL became ban evidence")
+	}
+	offer := detection.NewProfileDetector().Analyze(p)
+	if offer.EvidenceExcerpt != "Бесплатный VPN" {
+		t.Error("lost the presence of the hidden link")
+	}
+}
+
+func TestOnlyAuthoredChannelPassagesAreEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, offer string
+		strong      bool
+	}{
+		{"activation", "Бесплатный VPN, подключайся https://example.com", true},
+		{"job", "Быстрая работёнка 5000 рублей в ЛС", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replies := []string{
+				`{"ok":true,"result":{"id":42,"type":"private","personal_chat":{"id":-100001}}}`,
+				`{"ok":true,"result":{"id":-100001,"type":"channel","username":"news"}}`,
+				fmt.Sprintf(`{"ok":true,"result":[{"text":"Привет\n%s","entities":[{"type":"blockquote","offset":0,"length":6},{"type":"text_link","url":"https://quoted.example","offset":0,"length":6}]},{"caption":"👋 Привет\n%s","caption_entities":[{"type":"expandable_blockquote","offset":0,"length":9},{"type":"text_link","url":"https://own.example","offset":10,"length":5}]}]}`, tc.offer, tc.offer),
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, replies[0])
+				replies = replies[1:]
+			}))
+			defer server.Close()
+			client, err := NewClient(ClientConfig{Token: "test", BaseURL: server.URL, HTTPClient: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile, err := client.FetchProfile(context.Background(), 42)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := profile.PersonalChannel
+			if !slices.Equal(c.RecentPosts, []string{tc.offer, tc.offer}) || c.PostHasLink(0) || !c.PostHasLink(1) {
+				t.Errorf("post or link attribution %+v", c)
+			}
+			strong := detection.NewAdvertisingChannelDetector().Analyze(profile)
+			if (strong.EvidenceCoverage == 1) != tc.strong {
+				t.Errorf("independent evidence coverage %v", strong.EvidenceCoverage)
+			}
+			hint := detection.NewProfileDetector().Analyze(profile)
+			if hint.Score == nil || *hint.Score < .9 || hint.EvidenceExcerpt != tc.offer {
+				t.Errorf("profile hint missing: %+v", hint)
+			}
+		})
+	}
+}

@@ -85,6 +85,8 @@ func (d *AdvertisingChannelDetector) Analyze(profile Profile) Signal {
 }
 
 func (d *AdvertisingChannelDetector) analyzeChannelPost(post string, channel *PersonalChannel) Signal {
+	// Hidden destinations are only context for the profile hint and models.
+	// A text_link on a topic must not turn it into independent ban evidence.
 	signal := d.messages.Analyze(MessageContent{Text: post})
 	if possibleChannelPromotionWarning(post) {
 		signal.EvidenceCoverage = 0
@@ -117,13 +119,13 @@ func hasAdultChannelContext(value string) bool {
 }
 
 func possibleChannelPromotionWarning(value string) bool {
-	return IsPromotionWarning(value) || containsAny(normalize(value),
+	return IsAdDiscussion(MessageContent{Text: value}) || containsAny(normalize(value),
 		"разбор рекламы", "разбор мошен", "предупреждение", "цитирую", "цитата",
 		"пример рекламы", "не вступайте", "не подписывайтесь")
 }
 
 func confirmedChannelOffer(post string, signal Signal) bool {
-	if signal.Status != StatusAvailable || signal.Score == nil || *signal.Score < .9 ||
+	if slices.Contains(signal.ReasonCodes, ReasonShortSolicitation) || signal.Status != StatusAvailable || signal.Score == nil || *signal.Score < .9 ||
 		signal.EvidenceCoverage < .5 {
 		return false
 	}
