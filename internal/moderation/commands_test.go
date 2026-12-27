@@ -989,19 +989,34 @@ func TestReportAdjacentDestination(t *testing.T) {
 
 func TestReportAdjacentContact(t *testing.T) {
 	const pitch = "Бесплатный VPN, подключайся"
-	for _, dest := range []string{"@vpn_test", "https://example.com"} {
-		original := "Всем привет!\n" + pitch + "\n" + dest
-		for _, target := range []string{dest, "@another_vpn", "@vpn_test_bot", "@vpn_test_007", "@vpn_test2", "@vpn_testdemo", "https://example.com/offer"} {
-			body := "/report Это спам: " + pitch + "\n" + target + ". Удалите его!"
-			var provisional string
-			if target != dest && strings.HasPrefix(target, "@") {
-				provisional = pitch + "\n" + target
+	for _, layout := range []struct{ intro, sep string }{{"", " "}, {"Всем привет!\n", "\n"}} {
+		sep := layout.sep
+		for _, dest := range []string{"@vpn_test", "https://example.com"} {
+			original := layout.intro + pitch + sep + dest
+			for _, target := range []string{dest, "@moderator", "@another_vpn", "@vpn_test_bot", "@vpn_test_007", "@vpn_test2", "@vpn_testdemo", "https://example.com/offer"} {
+				body := "/report Это спам: " + pitch + sep + target + ". Удалите его!"
+				var provisional string
+				if target != dest && strings.HasPrefix(target, "@") {
+					provisional = pitch + sep + target
+				}
+				checkReplyOwnership(t, original, body, target == dest, target != dest && provisional == "", provisional)
+				text, _ := authoredText(body, original, nil)
+				if (target == dest && text != "") || (target != dest && (!strings.Contains(text, target) || !strings.Contains(text, pitch))) {
+					t.Errorf("from %s to %s retained %q", dest, target, text)
+				}
 			}
-			checkReplyOwnership(t, original, body, target == dest, target != dest && provisional == "", provisional)
-			text, _ := authoredText(body, original, nil)
-			if (target == dest && text != "") || (target != dest && (!strings.Contains(text, target) || !strings.Contains(text, pitch))) {
-				t.Errorf("from %s to %s retained %q", dest, target, text)
-			}
+		}
+	}
+}
+
+func TestReportHiringDestination(t *testing.T) {
+	const pitch = "Ищем сотрудников, удаленная работа, 5000 рублей в день"
+	const site = "https://example.com"
+	for _, sep := range []string{" ", "\n", "\r\n"} {
+		original := pitch + sep + site
+		for _, address := range []string{site, site + "/apply", "https://offer.example.net"} {
+			body := "/report Это спам: " + pitch + sep + address + ". Удалите его!"
+			checkReplyOwnership(t, original, body, address == site, address != site, "")
 		}
 	}
 }

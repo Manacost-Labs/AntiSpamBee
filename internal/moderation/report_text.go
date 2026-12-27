@@ -203,7 +203,6 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 	copies := make(map[string]string)
 	var alternatives []string
 	add := func(part string) {
-		part = copySource(part)
 		key := strings.ToLower(part)
 		words := strings.Fields(part)
 		if part == "" || copies[key] != "" || (part != original && len(words) < 2 && !messageURLPattern.MatchString(part)) {
@@ -215,10 +214,23 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		}
 		alternatives = append(alternatives, strings.Join(words, `[\s\p{Z}]+`))
 	}
-	add(raw)
-	// Keep an invitation and the destination on its next line together.
-	// Matching the invitation first would strip the pitch from a new URL.
+	add(original)
+	// Prefer a complete copy, then try the pitch without its final
+	// destination. A replacement @mention is ambiguous whether it
+	// follows a space or a line break. Keep both layouts paired so
+	// evidence links and new destinations are evaluated consistently.
 	paired := make(map[string]bool)
+	addSentence := func(part string) {
+		s := copySource(part)
+		add(s)
+		if i := strings.LastIndexByte(s, ' '); i > 0 && singleDestination.MatchString(s[i+1:]) {
+			pitch := reportSource(s[:i])
+			if invitationVerb.MatchString(pitch) || hiringVoice.MatchString(pitch) {
+				paired[pitch] = true
+				add(pitch)
+			}
+		}
+	}
 	var previous string
 	pos := 0
 	visit := func(end int) {
@@ -228,21 +240,20 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 			return
 		}
 		dest := reportSource(part)
-		if previous != "" && len(strings.Fields(dest)) == 1 &&
-			(messageURLPattern.MatchString(dest) || invitationHandle.MatchString(dest)) {
+		if previous != "" && singleDestination.MatchString(reportAddress(dest)) {
 			paired[copySource(previous)] = true
-			add(previous + " " + dest)
-			add(reportSource(previous) + " " + dest)
+			add(copySource(previous + " " + dest))
+			add(copySource(reportSource(previous) + " " + dest))
 			return
 		}
-		add(previous)
+		addSentence(previous)
 		previous = part
 	}
 	for _, end := range sentenceEnd.FindAllStringIndex(raw, -1) {
 		visit(end[1])
 	}
 	visit(len(raw))
-	add(previous)
+	addSentence(previous)
 	// Require a complete token while choosing the alternative. If
 	// @store was extended to @store_bot, fall back to the invitation
 	// before the handle just as for a completely different contact.
@@ -427,7 +438,7 @@ func nextReportTerm(text string) (term, rest string) {
 // invitation can put its destination on an adjacent line. A new
 // invitation must bind the product and contact within one sentence.
 func invitationExtensionLen(before, source, after string, paired bool) int {
-	if invitationVerb.MatchString(source) {
+	if invitationVerb.MatchString(source) || (paired && hiringVoice.MatchString(source)) {
 		next := strings.TrimLeft(after, " ,:;–—-!?.…\t\r\n")
 		gap := len(after) - len(next)
 		if url := messageURLPattern.FindStringIndex(next); url != nil && url[0] == 0 {
@@ -748,6 +759,7 @@ var recruitingStaff = regexp.MustCompile(`(?i)(?:^|[^\pL])наш(?:ему|им|�
 var saleAddress = `(?:` + salesHandle + `|` + messageURLPattern.String() + `)`
 
 var (
+	singleDestination    = regexp.MustCompile(`(?i)^` + saleAddress + `$`)
 	recruiterCaption     = regexp.MustCompile(`(?i)^` + recruiterLabel + `(?: в лс)?$`)
 	recruiterDestination = regexp.MustCompile(`(?i)^(?:` + recruiterLabel + `(?: в лс)?[\s:—-]+)?` + saleAddress + `(?:$|[^\pL\pN_])`)
 	// A second explicitly labelled recruitment contact may follow the
