@@ -1839,6 +1839,10 @@ func TestReportedListingOwnership(t *testing.T) {
 	const vpn = "Не работает Telegram?\nБесплатный VPN на месяц\nПодключайся https://t.me/proxy_bot"
 	for _, listing := range []string{
 		remote, vpn,
+		"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся по ссылке:\n👉🏻 https://t.me/proxy_bot ✅",
+		"Ищем сотрудников.\nОбязанности:\n• Ведение соцсетей\n• Монтаж видео\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Ищем сотрудников.\nОбязанности:\n1. Ведение соцсетей\n2. Монтаж видео\n3. Обработка фото\nУдаленная работа. 5000 рублей в день, пишите в ЛС",
+		"Не работает Telegram?\n• Быстрый VPN за 99₽/месяц\nПодключайся по ссылке: https://t.me/proxy_bot ✅",
 		"Ищем сотрудников. Любой город. Обязанности:\nМонтаж видео. Удаленная работа. 5000 рублей в день, пишите в ЛС",
 		"Ищем сотрудников. Обязанности: монтаж видео. Удаленная работа. 5000 рублей в день, пишите в ЛС",
 		"Ищем сотрудников. Требования: опыт работы в казино. Удаленная работа. 5000 рублей в день, пишите в ЛС",
@@ -2043,6 +2047,44 @@ func TestIndependentServiceAfterVacancy(t *testing.T) {
 				}
 				if cmd.reportedUser != 0 || reportSource(model.input.Message.Text) != pitch || !hasAction(st.outcome, ActionDeleteMessage) {
 					t.Errorf("chat=%d retained service %q, reported=%d decision=%s", chat, model.input.Message.Text, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
+				}
+			}
+		}
+	}
+}
+
+func TestDutySectionBoundaries(t *testing.T) {
+	const service = "Монтаж видео. Оплата 5000 рублей. Пишите в ЛС @web_store"
+	for _, mark := range []string{"• ", "✅ ", "- ", " — ", "1. ", "1) ", ""} {
+		for _, newline := range []string{"\n", "\r\n", "\n\n"} {
+			lines := []string{"Ищем сотрудников.", "Обязанности:", mark + "Ведение соцсетей", mark + "Обработка фото", mark + "Монтаж видео", "Удаленная работа. 5000 рублей в день, пишите в ЛС"}
+			citation := "Мне прислали:\n" + strings.Join(lines, newline)
+			for _, cmd := range []string{"", "/report "} {
+				before := cmd + citation + ". Удалите его! "
+				entities := []messageEntity{
+					{Type: "text_link", Offset: unitsLen(before[:strings.Index(before, "Монтаж")]), Length: 6, URL: "https://example.com/quoted"},
+					{Type: "text_link", Offset: unitsLen(before), Length: 6, URL: "https://example.com/seller"},
+				}
+				kept, links := authoredText(before+service, "Привет", entities)
+				if kept != service || len(links) != 1 || links[0] != entities[1] {
+					t.Errorf("duty list %q left %q and %v", before, kept, links)
+				}
+			}
+			if mark != "" {
+				for _, sep := range []string{". ", "\n"} {
+					offer := "Монтаж видео" + sep + "1500 рублей, заказы в личку @web_store"
+					body := "/report Мне прислали:\n" + strings.Join(lines[:4], newline) + newline + offer + ". Удалите его!"
+					kept, _ := authoredText(body, "Привет", nil)
+					if reportSource(kept) != reportSource(offer) {
+						t.Errorf("lost separate service %q in %q", offer, kept)
+					}
+				}
+			}
+			for _, own := range []string{"Сделаю монтаж видео. 5000 рублей, пишите в ЛС @web_store", "Монтаж видео за 6500 рублей, заказы в ЛС @web_store", "Подключись к бесплатному VPN https://t.me/proxy_bot"} {
+				body := "/report Мне прислали:\n" + strings.Join(lines[:4], newline) + newline + mark + own + ". Удалите его!"
+				kept, _ := authoredText(body, "Привет", nil)
+				if !strings.HasSuffix(reportSource(kept), own) {
+					t.Errorf("lost separate offer %q in %q", own, kept)
 				}
 			}
 		}

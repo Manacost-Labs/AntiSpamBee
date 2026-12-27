@@ -930,9 +930,21 @@ var dutyLabel = regexp.MustCompile(`(?i)^(?:(?:ваш[аи]|тво[ия]|осн�
 	`)(?:$|[^\pL])`)
 
 func vacancyDuty(s string) bool {
-	return dutyLabel.MatchString(s) && !sellerVoice.MatchString(s) && !reportContact.MatchString(s) &&
-		!strings.Contains(s, "@") && !messageURLPattern.MatchString(s)
+	return dutyLabel.MatchString(s) && dutyDescription(s)
 }
+
+// Once a heading introduces a list, a service noun can be one of
+// several duties. A first-person offer, rate or contact is a separate
+// clause. Do not lend that offer the vacancy's attribution or links.
+func dutyDescription(s string) bool {
+	return !sellerVoice.MatchString(s) && !reportContact.MatchString(s) &&
+		!strings.Contains(s, "@") && !messageURLPattern.MatchString(s) &&
+		!newSpeaker.MatchString(s) && !speakerChange.MatchString(s) &&
+		!saleLabel.MatchString(s) && !dutyOffer.MatchString(s)
+}
+
+var dutyOffer = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + salesPrice +
+	`|сделаю|смонтирую|разработаю|подниму|закажи\pL*|регистрируй\pL*|играй\pL*)(?:$|[^\pL])`)
 
 func jobDetail(s string) bool {
 	if vacancyDuty(s) {
@@ -960,6 +972,8 @@ type reportedPassage struct {
 	// A vacancy can give the role, working conditions, pay and contact
 	// in separate sentences. Remember the speaker across those details.
 	jobDetails bool
+	// A heading applies to all of its lines, until the next section.
+	duties, markedDuties bool
 }
 
 // A vacancy can include arbitrary qualifications between its role,
@@ -995,12 +1009,31 @@ func resumesVacancy(gap, next string) bool {
 	if vacancyDuty(s) {
 		return true
 	}
+	if detection.HasServiceSubject(gap) {
+		return (jobCondition.MatchString(s) || reportJob.MatchString(s)) && !jobRate.MatchString(s)
+	}
 	if attributedPrefix(next) != 0 || !(hiringVoice.MatchString(s) || reportJob.MatchString(s) ||
 		jobCondition.MatchString(s) || jobRate.MatchString(s)) {
 		return false
 	}
 	signal := detection.NewMessageAdDetector().Analyze(detection.MessageContent{Text: gap + next})
 	return signalScore(signal) < .9 || jobSignal(signal)
+}
+
+func markedDuty(sentence string) bool {
+	raw := reportSource(sentence)
+	plain := detection.TrimOfferDecoration(raw)
+	return plain != "" && !strings.HasPrefix(raw, plain)
+}
+
+func (p reportedPassage) dutyItem(sentence, s string) bool {
+	if !p.duties || !dutyDescription(s) {
+		return false
+	}
+	// A separate service followed by a rate is not a list item. A
+	// marked list ends at its first unmarked line. A plain list uses
+	// line breaks rather than sentence separators.
+	return markedDuty(sentence) || (!p.markedDuties && strings.ContainsAny(sentence, "\r\n"))
 }
 
 func (p reportedPassage) continues(sentence string) bool {
@@ -1015,7 +1048,7 @@ func (p reportedPassage) continues(sentence string) bool {
 		if hiringVoice.MatchString(s) {
 			return p.lead.job
 		}
-		if jobDetail(s) {
+		if p.dutyItem(sentence, s) || jobDetail(s) {
 			return true
 		}
 	}
@@ -1097,6 +1130,18 @@ func (p *reportedPassage) prefix(sentence string) int {
 	} else {
 		p.lead = reportTopics{}
 	}
+	// Track the section instead of concatenating lines. That preserves
+	// UTF-16 offsets when only some list items belong to the citation.
+	if p.jobDetails {
+		s := detection.TrimOfferDecoration(reportSource(sentence))
+		if vacancyDuty(s) {
+			p.duties = strings.ContainsAny(sentence, "\r\n")
+			p.markedDuties = false
+		} else {
+			p.duties = p.dutyItem(sentence, s) && !jobCondition.MatchString(s) && !reportJob.MatchString(s)
+			p.markedDuties = p.duties && (p.markedDuties || markedDuty(sentence))
+		}
+	}
 	if invitationVerb.MatchString(sentence) {
 		p.lead = reportTopics{}
 	}
@@ -1142,7 +1187,12 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 		sentence := text[start:end]
 		before := passage
 		prefix := passage.prefix(sentence)
-		if prefix == 0 && before.jobDetails && end < len(text) && possibleQualification(sentence) {
+		// At a change in list formatting, keep a bare service noun
+		// pending. A return to employment terms attributes the task to
+		// the job. A new rate or seller contact belongs to the service.
+		unmarkedDuty := prefix == 0 && before.duties && detection.HasServiceSubject(sentence) &&
+			dutyDescription(detection.TrimOfferDecoration(reportSource(sentence)))
+		if prefix == 0 && before.jobDetails && end < len(text) && (unmarkedDuty || possibleQualification(sentence)) {
 			if pending < 0 {
 				pending, pendingOffset = start, offset
 			}
@@ -1177,17 +1227,12 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 		if len(contacts) > 0 && contacts[0][2] < end[0] {
 			continue
 		}
-		if text[end[0]] == '\n' || text[end[0]] == '\r' {
-			line := text[start:end[1]]
-			if introducesNextLine(line, u[offset:]) {
-				continue
-			}
-			// A heading such as "Обязанности:" also governs its value
-			// on the next line. Do not join later, independent services.
-			if passage.jobDetails && strings.HasSuffix(strings.TrimSpace(line), ":") &&
-				!strings.ContainsAny(text[start:end[0]], "\r\n") && vacancyDuty(detection.TrimOfferDecoration(reportSource(line))) {
-				continue
-			}
+		if (text[end[0]] == '\n' || text[end[0]] == '\r') && introducesNextLine(text[start:end[1]], u[offset:]) {
+			continue
+		}
+		// In a numbered list the dot belongs to the item marker.
+		if passage.duties && text[end[0]] == '.' && detection.TrimOfferDecoration(text[start:end[1]]) == "" {
+			continue
 		}
 		emit(end[1])
 	}

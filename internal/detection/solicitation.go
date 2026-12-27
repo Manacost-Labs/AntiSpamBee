@@ -230,7 +230,7 @@ var listNumber = regexp.MustCompile(`^[0-9]{1,2}(?:[.)](?:[\s\p{Z}]+|$)|\x{fe0f}
 // can include modifiers, variation selectors and joiners. Keep the
 // original string for Telegram offsets, links and evidence.
 func TrimOfferDecoration(s string) string {
-	s = strings.TrimLeftFunc(s, offerMarker)
+	s = strings.TrimFunc(s, offerMarker)
 	if number := listNumber.FindString(s); number != "" {
 		s = strings.TrimLeftFunc(s[len(number):], offerMarker)
 	}
@@ -301,7 +301,9 @@ func activationInstruction(value string) bool {
 }
 
 func directedActivation(value string) bool {
-	s := strings.Join(strings.Fields(value), " ")
+	// Ignore presentation marks on either side of the instruction.
+	// Keep words, quoted text and the original Telegram entity spans.
+	s := strings.Join(strings.Fields(TrimOfferDecoration(value)), " ")
 	target := activationTarget.FindStringIndex(s)
 	return target != nil && activationInstruction(s[:target[0]])
 }
