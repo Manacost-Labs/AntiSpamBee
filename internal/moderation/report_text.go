@@ -493,15 +493,19 @@ func directsToSeller(sentence string) bool {
 const staffRole = `(?:админ(?:истратор)?|модератор)`
 const staffInbox = `(?:\s+` + inbox + `)?`
 
-var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
+// Capture the instruction separately from its leading delimiter. Only
+// separators inside the instruction belong to its layout.
+var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])((?:` +
 	`(?:(?:на)?пиши(?:те)?|(?:на)?писать|обращай(?:ся|тесь) к|(?:связь|связи|связаться) с|подробности у)` +
 	staffInbox + `\s+(?:наш(?:ему|им|его)\s+)?` + staffRole + `(?:у|ом|а)|` +
-	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)` + staffInbox + `[\s:—-]+` + salesHandle)
+	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)` + staffInbox + `[\s,:!—–-]+` + salesHandle + `)`)
 
 // A copied vacancy extended with a new recruiter destination must
 // stay intact, just like an invitation with a changed URL. The contact
 // must overlap or directly follow the vacancy, not a later comment.
 const recruiterLabel = `(?:контакты?|ссылка|менеджеру|рекрутеру|менеджер|рекрутер|писать|пишите|здесь|сюда|по ссылке|для связи|связь)`
+
+var recruitingStaff = regexp.MustCompile(`(?i)(?:^|[^\pL])наш(?:ему|им|его)?\s+` + staffRole + `(?:у|ом|а)?(?:[^\pL]|$)`)
 
 var saleAddress = `(?:` + salesHandle + `|` + messageURLPattern.String() + `)`
 
@@ -572,23 +576,21 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 	next := strings.TrimLeftFunc(after, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(",:;–—-", r) || own && strings.ContainsRune(".!?…", r)
 	})
-	// A staff mention can complete "пишите в ЛС нашему администратору".
-	// A separate instruction to contact staff cannot give the reporter
-	// ownership of a copied vacancy. Only bind a new instruction when
-	// a removal request has already separated the two passages.
-	requests := detection.RemovalRequests(before)
-	separate := len(requests) > 0 && strings.TrimSpace(before[requests[len(requests)-1][1]:]) == ""
+	// Without a change of speaker, a new instruction to contact staff
+	// cannot turn a copied "пишите в ЛС" into the reporter's offer.
 	if !own && !reportPrefix.MatchString(before) && !reportNarrative(fragment+after) {
+		requests := detection.RemovalRequests(before)
+		separate := len(requests) > 0 && strings.TrimSpace(before[requests[len(requests)-1][1]:]) == ""
 		if separate && alternateRecruiter.MatchString(reportSource(next)) {
 			return true
 		}
-		for _, span := range staffContact.FindAllStringIndex(fragment+after, -1) {
-			if span[1] <= len(fragment) {
+		for _, span := range staffContact.FindAllStringSubmatchIndex(fragment+after, -1) {
+			start, stop := span[2]-len(fragment), span[3]-len(fragment)
+			if stop <= 0 || !recruitingStaff.MatchString(after[:stop]) || (start >= 0 && (!separate || reportContact.MatchString(fragment))) {
 				continue
 			}
-			gap := after[:max(0, span[0]-len(fragment))]
-			if (span[0] < len(fragment) || separate) && !sentenceEnd.MatchString(gap) &&
-				reportSource(gap) == "" && reportSource(after[span[1]-len(fragment):]) == "" {
+			gap := after[:max(0, start)]
+			if !sentenceEnd.MatchString(gap) && reportSource(gap) == "" && reportSource(after[stop:]) == "" {
 				return true
 			}
 		}
@@ -596,14 +598,10 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 	if evidenceDestination(next, own) {
 		return false
 	}
-	if own {
-		line := next
-		if i := sentenceEnd.FindStringIndex(next); i != nil {
-			line = next[:i[0]]
-		}
-		if invitationHandle.MatchString(line) || messageURLPattern.MatchString(line) {
-			return true
-		}
+	// The speaker has expressly adopted the listing. The location
+	// of a new contact within its instructions is purely formatting.
+	if own && (invitationHandle.MatchString(next) || messageURLPattern.MatchString(next)) {
+		return true
 	}
 	if recruiterDestination.MatchString(next) {
 		return own || !addressed.MatchString(next) || sellerAddresses(next)
@@ -911,7 +909,16 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 		visit(sentence, offset, passage.prefix(sentence))
 		start, offset = end, offset+unitsLen(sentence)
 	}
+	// A line wrap between a staff role and its handle is not a new
+	// sentence. Use the original ranges to preserve Telegram entities.
+	contacts := staffContact.FindAllStringSubmatchIndex(text, -1)
 	for _, end := range sentenceEnd.FindAllStringIndex(text, -1) {
+		for len(contacts) > 0 && contacts[0][3] <= end[0] {
+			contacts = contacts[1:]
+		}
+		if len(contacts) > 0 && contacts[0][2] < end[0] {
+			continue
+		}
 		if (text[end[0]] == '\n' || text[end[0]] == '\r') && introducesNextLine(text[start:end[1]], u[offset:]) {
 			continue
 		}

@@ -1298,6 +1298,8 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		source, tail string
 		promoting    bool
 	}{
+		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, Напишите модератору @moderator", false},
+		{"Нужны курьеры. Оплата 13000 рублей за смену", "Удалите его! Нужны курьеры. Оплата 13000 рублей за смену — Напишите модератору\n@helper", false},
 		{delivery, "Он предлагает: Не открываются сайты? Телеграм заблокирован? Не работают звонки? Пропадает связь? Подключись к бесплатному VPN https://example.com. Удалите его!", false},
 		{delivery, outage + "Подключись к бесплатному VPN https://example.com, удалите его!", false},
 		{delivery, outage + "Подключись к бесплатному VPN https://example.com — удалите его!", false},
@@ -1584,9 +1586,10 @@ func TestReportCopyEvidenceAndHiringContacts(t *testing.T) {
 	const ad = "https://example.com/hire"
 	const copied = "/report Спам: " + original
 	const hiring = "/report Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
-	for _, tc := range []struct {
+	type reportCase struct {
 		body, anchor, url, keep string
-	}{
+	}
+	cases := []reportCase{
 		{copied + "\n" + proof + " — скриншот переписки. Удалите его!", proof, "", ""},
 		{copied + ". вот как было. Удалите его!", "вот как было", proof, ""},
 		{copied + "\n" + proof + ". Это мошенник. Удалите его!", proof, "", ""},
@@ -1613,13 +1616,24 @@ func TestReportCopyEvidenceAndHiringContacts(t *testing.T) {
 		{"/report " + original + " — пишите нашему администратору @agent. Помогите!", "", "", ""},
 		{"/report " + original + ", Напишите модератору @moderator", "", "", ""},
 		{copied + " @helper. Напишите нашему администратору @moderator", "", "", ""},
+		{hiring + ". Наша форма для откликов\n@recruiter", "", "", "@recruiter"},
+		{hiring + ". Пишите менеджеру\r\n" + ad, ad, "", ad},
+		{hiring + ". Контакты!\n@recruiter", "", "", "@recruiter"},
+		{hiring + ". Наш менеджер\n\n@recruiter", "", "", "@recruiter"},
 		{copied + ". @admin! Что делать?", "", "", ""},
 		{hiring + ". Для связи @recruiter", "", "", "@recruiter"},
 		{hiring + ". По ссылке " + ad, ad, "", ad},
 		{hiring + "!\nКонтакты: @manager", "", "", "@manager"},
 		{hiring + ". По ссылке здесь", "здесь", ad, ad},
 		{copied + "\n" + proof + " — скриншот переписки. Удалите его! Подключись к бесплатному VPN " + ad, proof, "", ad},
-	} {
+	}
+	for _, sep := range []string{" ", ", ", " — ", "\n", "\r\n", "\n\n", "\n   ", "!\n"} {
+		cases = append(cases,
+			reportCase{"/report Удалите его! " + original + sep + "Напишите модератору @moderator", "", "", ""},
+			reportCase{hiring + ". Напишите нашему администратору" + sep + "@recruiter", "", "", "@recruiter"},
+		)
+	}
+	for _, tc := range cases {
 		entities := "[]"
 		if tc.anchor != "" {
 			kind := "url"
