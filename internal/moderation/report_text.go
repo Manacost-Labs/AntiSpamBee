@@ -508,6 +508,11 @@ var saleAddress = `(?:` + salesHandle + `|` + messageURLPattern.String() + `)`
 var (
 	recruiterCaption     = regexp.MustCompile(`(?i)^` + recruiterLabel + `(?: в лс)?$`)
 	recruiterDestination = regexp.MustCompile(`(?i)^(?:` + recruiterLabel + `(?: в лс)?[\s:—-]+)?` + saleAddress + `(?:$|[^\pL\pN_])`)
+	// A second explicitly labelled recruitment contact may follow the
+	// first address. Require the complete suffix to be contact details.
+	alternateRecruiter = regexp.MustCompile(`(?i)^` + salesHandle + `[\s,;:.!?…—–-]+` +
+		`(?:(?:также|для связи)\s+)?(?:(?:на)?пишите\s+|контакты?[\s:—-]+)` +
+		`(?:наш(?:ему)?\s+` + staffRole + `у?|(?:нашему\s+)?(?:менеджеру|рекрутеру))\s+` + salesHandle + `$`)
 	// A handle followed by free-form commentary may address a moderator.
 	// Require the rest to continue the contact list or the invitation.
 	addressList = regexp.MustCompile(`(?i)^` + salesHandle + `(?:[\s,;/|]+(?:(?:или|и|либо)\s+)?` + saleAddress + `)*(?:[\s,]+(?:прямо )?(?:сейчас|сегодня|срочно))?$`)
@@ -567,12 +572,25 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 	next := strings.TrimLeftFunc(after, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(",:;–—-", r) || own && strings.ContainsRune(".!?…", r)
 	})
-	// A recruiter named within the hiring instruction (e.g. "пишите
-	// нашему администратору @name") is not a request for moderation.
-	text := fragment + after
-	for _, span := range staffContact.FindAllStringIndex(text, -1) {
-		if span[1] > len(fragment) {
-			return span[0] <= len(fragment) || reportSource(text[len(fragment):span[0]]) == ""
+	// A staff mention can complete "пишите в ЛС нашему администратору".
+	// A separate instruction to contact staff cannot give the reporter
+	// ownership of a copied vacancy. Only bind a new instruction when
+	// a removal request has already separated the two passages.
+	requests := detection.RemovalRequests(before)
+	separate := len(requests) > 0 && strings.TrimSpace(before[requests[len(requests)-1][1]:]) == ""
+	if !own && !reportPrefix.MatchString(before) && !reportNarrative(fragment+after) {
+		if separate && alternateRecruiter.MatchString(reportSource(next)) {
+			return true
+		}
+		for _, span := range staffContact.FindAllStringIndex(fragment+after, -1) {
+			if span[1] <= len(fragment) {
+				continue
+			}
+			gap := after[:max(0, span[0]-len(fragment))]
+			if (span[0] < len(fragment) || separate) && !sentenceEnd.MatchString(gap) &&
+				reportSource(gap) == "" && reportSource(after[span[1]-len(fragment):]) == "" {
+				return true
+			}
 		}
 	}
 	if evidenceDestination(next, own) {
@@ -1020,9 +1038,11 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 // on the normal classifier path. A complaint need not include a copy.
 func reportComment(text string, hasEvidence bool) bool {
 	contact := invitationHandle.MatchString(text) || reportContact.MatchString(text)
-	request := moderatorRequest(text)
 	affirmative := negatedInvitation.ReplaceAllString(text, " ")
 	hasSalesIntent := sellerVoice.MatchString(affirmative) || saleLabel.MatchString(affirmative)
+	// Once the vacancy has been attributed to its original author,
+	// addressing a moderator alone does not advertise a new job.
+	request := moderatorRequest(text) || (hasEvidence && !hasSalesIntent && reportRequest.MatchString(text))
 	if messageURLPattern.MatchString(text) || continuesOffer(text) ||
 		(hasSalesIntent && (contact || !request)) {
 		return false
