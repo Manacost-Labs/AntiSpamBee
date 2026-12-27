@@ -2796,7 +2796,7 @@ func TestReportPaymentRecipient(t *testing.T) {
 	for _, offer := range []string{
 		"Плачу курьеру", "Платим курьерам", "Заплачу водителю", "Платим менеджеру",
 		"Готов платить сотруднику", "Водителю заплачу", "Зарплата нашего менеджера",
-		"Наш курьер получает", "Вместе с водителем зарабатываешь",
+		"Наш курьер получает", "Вместе с водителем зарабатываешь", "Курьер на доставку", "Водителю", "Менеджер",
 	} {
 		source := offer + " 5000 рублей в день, пишите в ЛС"
 		complaint := "/report Это спам: Подработка за 5000 рублей в ЛС. Удалите его!"
@@ -2975,6 +2975,98 @@ func TestReportPayAndHiddenContact(t *testing.T) {
 		text, links, _ := authoredContent(msg, src, []messageEntity{{Type: "text_link", Offset: unitsLen(header+ad) - 2, Length: 2, URL: target}})
 		if target == old && (text != "" || len(links) != 0) || target != old && (!strings.Contains(text, ad) || len(links) != 1 || links[0].URL != target) {
 			t.Errorf("wrong contact ownership for %q: %q %+v", target, text, links)
+		}
+	}
+}
+
+func TestReportContactBeforeTerms(t *testing.T) {
+	for _, contact := range []string{"пишите", "пишите мне в ЛС", "пишите лично", "пишите в ЛС", "напишите в личку", "обращайтесь в ЛС"} {
+		const heading = "Ищем сотрудников, "
+		const terms = ", удаленная работа, 5000 рублей в день"
+		src := "Всем привет, " + heading + contact + terms
+		for _, suffix := range []string{" — опять он", ". Удалите его!", ", что делать?"} {
+			reply := "/report Это спам: " + heading + contact + terms + suffix
+			checkReplyOwnership(t, src, reply, true, false, "")
+			checkReplyOwnership(t, src, reply+". Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+		}
+		checkReplyOwnership(t, src, "/report Это спам: "+heading+contact+terms+" https://offer.example.net", false, true, "")
+	}
+	const original = "Ищем сотрудников, пишите мне в ЛС, удаленная работа, 5000 рублей в день"
+	const shortened = "/report Это спам: Ищем сотрудников, пишите в ЛС, удаленная работа, 5000 рублей в день"
+	checkReplyOwnership(t, original, shortened+" — опять он", true, false, "")
+	checkReplyOwnership(t, original, shortened+", что делать? Подключись к бесплатному ВПН https://offer.example.net", false, true, "")
+}
+
+func TestReportPayAcrossSentences(t *testing.T) {
+	const listing = "Подработка за 5000 рублей в день"
+	const old = "https://example.com"
+	const job = "Работа за 5000 рублей в день"
+	const end = ". Удалите его!"
+	for _, intro := range []string{"Здравствуйте! ", "Привет, ", "Что мне делать? ", "Это спам: "} {
+		for _, sep := range []string{", ", ". ", "\n"} {
+			src := job + ", пишите в ЛС " + old
+			reply := "/report " + intro + listing + sep + "пишите в ЛС "
+			checkReplyOwnership(t, src, reply+old+end, true, false, "")
+			checkReplyOwnership(t, src, reply+old+end+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+			checkReplyOwnership(t, src, reply+"@moderator"+end, false, false, "@moderator")
+			checkReplyOwnership(t, src, reply+old+"/new"+end, false, true, "")
+			checkReplyOwnership(t, job, "/report "+intro+listing+sep+"напишите мне в ЛС"+end, true, false, "")
+		}
+	}
+}
+
+func TestReportJobIndependentOfEventFee(t *testing.T) {
+	for _, source := range []string{"Запись на турнир. Оплата 500 рублей. Пишите нашему менеджеру в ЛС", "Запись на турнир. Оплата 5000 рублей. Подробности у менеджера", "Все вопросы к менеджеру. Вход 5000 рублей"} {
+		if jobSource(source) {
+			t.Errorf("treated event fee as wages: %s", source)
+		}
+		for _, sep := range []string{", ", ". ", "\n"} {
+			pitch := "Подработка от 5000 рублей в день" + sep + "Пишите мне в ЛС https://example.com"
+			checkReplyOwnership(t, source, "/report "+pitch, false, true, "")
+		}
+	}
+}
+
+func TestReportPayChangedWithContact(t *testing.T) {
+	const source = "Работа за 5000 рублей в день, пишите в ЛС https://example.com"
+	for _, contact := range []string{"Напишите нам в личку", "Пишите в ЛС", "Обращайтесь в ЛС"} {
+		for _, sep := range []string{", ", ". ", "\n"} {
+			for _, destination := range []string{"https://example.com/new", "@recruiter"} {
+				pitch := "Подработка от 6500 рублей в день" + sep + contact + " " + destination
+				checkReplyOwnership(t, source, "/report "+pitch+". Удалите его!", false, true, "")
+			}
+		}
+	}
+}
+
+func TestReportPayWithContactLabels(t *testing.T) {
+	for _, tc := range []struct {
+		contact string
+		direct  bool
+	}{
+		{"Контакты:", false}, {"Подробности в ЛС", true}, {"Для связи пишите", false},
+		{"Пишите мне для записи в ЛС", true}, {"Обращайтесь за подробностями в ЛС", true}, {"По ссылке", false},
+	} {
+		// With a replacement URL the result must match the standalone
+		// offer. A label alone is weaker than a direct inbox request.
+		const newURL = "https://example.com/new"
+		var provisional string
+		if !tc.direct {
+			provisional = newURL
+		}
+		offer := "Подработка за 5000 рублей в день. " + tc.contact + " "
+		checkReplyOwnership(t, "Привет", offer+newURL, false, tc.direct, provisional)
+		for _, dest := range []string{"@recruiter", "https://example.com"} {
+			source := "Работа за 5000 рублей в день, пишите в ЛС " + dest
+			prefix := "/report Здравствуйте! " + offer
+			const end = ". Удалите его!"
+			checkReplyOwnership(t, source, prefix+dest+end, true, false, "")
+			checkReplyOwnership(t, source, prefix+"@moderator"+end, false, false, "@moderator")
+			text, _, shared := authoredContent(prefix+newURL+end, reportOrigin{Text: source}, nil)
+			if shared || !strings.Contains(text, offer+newURL) {
+				t.Errorf("lost separate offer %q, shared=%t", text, shared)
+			}
+			checkReplyOwnership(t, source, prefix+newURL+end, false, tc.direct, provisional)
 		}
 	}
 }
