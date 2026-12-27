@@ -894,7 +894,11 @@ func invitationExtensionLen(before, source, after string, paired bool) int {
 			if sep := sentenceEnd.FindStringIndex(next); sep != nil {
 				contact = next[:sep[0]]
 			}
-			if paired && sellerAddresses(contact) || !paired && sellerAddresses(next) {
+			addresses := next
+			if paired {
+				addresses = contact
+			}
+			if classifyAddresses(addresses) != noHiringContact {
 				return gap + len(contact)
 			}
 			return 0
@@ -1396,27 +1400,37 @@ var (
 		`(?:наш(?:ему)?\s+` + staffRole + `у?|(?:нашему\s+)?(?:менеджеру|рекрутеру))\s+` + salesHandle + `$`)
 	// A handle followed by free-form commentary may address a moderator.
 	// Require the rest to continue the contact list or the invitation.
-	addressList = regexp.MustCompile(`(?i)^` + salesHandle + `(?:[\s,;/|]+(?:(?:или|и|либо)\s+)?` + saleAddress + `)*(?:[\s,]+(?:прямо )?(?:сейчас|сегодня|срочно))?$`)
+	recruiterChoice = regexp.MustCompile(`(?i)(?:^|[ ,;/|])(?:или|либо) ` + salesHandle + `(?:$|[^\pL\pN_])`)
+	addressList     = regexp.MustCompile(`(?i)^` + salesHandle + `(?:[\s,;/|]+(?:(?:или|и|либо)\s+)?` + saleAddress + `)*(?:[\s,]+(?:прямо )?(?:сейчас|сегодня|срочно))?$`)
 )
 
 // Bind only a complete list of contacts to a copied solicitation.
 // Further prose is a separate comment unless it explicitly continues
 // the invitation. In particular a request to reply is ambiguous.
-func sellerAddresses(next string) bool {
+func classifyAddresses(next string) hiringContactKind {
 	if postReference.MatchString(next) || reportNarrative(next) {
-		return false
+		return noHiringContact
 	}
-	if addressList.MatchString(reportSource(next)) {
-		return true
+	list := reportSource(next)
+	if addressList.MatchString(list) {
+		if messageURLPattern.MatchString(list) {
+			return recruitingDestination
+		}
+		// Several handles may address several moderators. Urgency and
+		// the number of unlabelled mentions do not establish authorship.
+		return ambiguousMention
 	}
 	first := sentenceEnd.FindStringIndex(next)
 	if first == nil || !addressList.MatchString(reportSource(next[:first[0]])) {
-		return false
+		return noHiringContact
 	}
 	rest := next[first[1]:]
 	second := sentenceEnd.FindStringIndex(rest)
-	return second != nil && supportQuestion.MatchString(reportSource(rest[:second[0]])) &&
-		directContact.MatchString(rest[second[1]:])
+	if second != nil && supportQuestion.MatchString(reportSource(rest[:second[0]])) &&
+		directContact.MatchString(rest[second[1]:]) {
+		return recruitingDestination
+	}
+	return noHiringContact
 }
 
 // An explicit change of speaker before the vacancy establishes who
@@ -1512,13 +1526,15 @@ func hiringContact(before, fragment, after string, u telegramapi.TextMask, end i
 		if !addressed.MatchString(next) {
 			return kind
 		}
-		if !sellerAddresses(next) {
-			return noHiringContact
+		addresses := classifyAddresses(next)
+		// A choice of recruiters can complete an open contact instruction.
+		// It cannot revive a copied rate or a completed destination.
+		if addresses == ambiguousMention && recruiterChoice.MatchString(reportSource(next)) &&
+			!reportPrefix.MatchString(before) && directContact.MatchString(fragment) &&
+			!strings.Contains(fragment, "@") && !messageURLPattern.MatchString(fragment) {
+			return recruitingDestination
 		}
-		if singleDestination.MatchString(reportSource(next)) {
-			return ambiguousMention
-		}
-		return kind
+		return addresses
 	}
 	for _, link := range added {
 		if link.Offset < end || link.Length <= 0 || link.Offset > len(u)-link.Length || postReference.MatchString(link.URL) {

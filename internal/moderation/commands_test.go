@@ -3267,6 +3267,31 @@ func TestReportEventAndEmploymentSubjects(t *testing.T) {
 	}
 }
 
+func TestReportCopiedContactLists(t *testing.T) {
+	const lead = "/report Это спам: "
+	const pitch = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	const sale = "Продам аккаунт за 6500 рублей в ЛС"
+	for _, original := range []string{pitch, pitch + " @recruiter", pitch + " https://example.com"} {
+		for _, tail := range []string{"@moderator, срочно!", "@moderator, @admin!", "@moderator и @admin", "@moderator,\u202f@admin, прямо сейчас!"} {
+			body := lead + original + ", " + tail
+			checkReplyOwnership(t, original, body, false, false, "@moderator")
+			checkReplyOwnership(t, original, body+" Что делать?", true, false, "")
+			checkReplyOwnership(t, original, body+" "+sale, false, true, "")
+			checkReplyOwnership(t, original, "/report Удалите его, а мы "+original+", "+tail, false, true, "")
+		}
+	}
+	// Choosing between two addresses does not turn a copied rate
+	// or a completed contact into a new invitation.
+	for _, source := range []string{"Ищем сотрудников, удаленная работа, 5000 рублей в день", pitch + " @recruiter"} {
+		checkReplyOwnership(t, source, "/report "+source+", @moderator или @admin!", false, false, "@moderator")
+	}
+	// A new recruiter label, URL or explicit choice of contacts
+	// attached to an open inbox instruction is independent evidence.
+	for _, contact := range []string{"для связи @recruiter", "@recruiter или @agent", "@recruiter или https://example.com"} {
+		checkReplyOwnership(t, pitch, "/report Удалите его! "+pitch+" "+contact, false, true, "")
+	}
+}
+
 func TestReportPartiallyQuotedPrefix(t *testing.T) {
 	const lead = "/report Это спам: "
 	const ad = "Продам аккаунт за 6500 рублей в ЛС"
@@ -3282,7 +3307,10 @@ func TestReportPartiallyQuotedPrefix(t *testing.T) {
 			pitch := "Ищем сотрудников в " + brand + ", удаленная работа, 5000 рублей в день, пишите в ЛС "
 			original := pitch + "@recruiter"
 			checkReplyOwnership(t, original, lead+original, true, false, "", entities...)
-			for _, body := range []string{lead + original + ", @moderator!", lead + pitch + "@moderator!"} {
+			for _, body := range []string{
+				lead + original + ", @moderator!", lead + pitch + "@moderator!",
+				lead + original + ", @moderator, срочно!", lead + original + ", @moderator, @admin!",
+			} {
 				checkReplyOwnership(t, original, body, false, false, "@moderator", entities...)
 				kept, _, shared := authoredContent(body, reportOrigin{Text: original}, entities)
 				if !shared || strings.Contains(kept, "Доставку") || !strings.Contains(kept, "5000") {
