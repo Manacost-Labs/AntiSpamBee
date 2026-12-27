@@ -683,6 +683,21 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) [
 		// to staff. Only an explicit speaker change resolves ownership.
 		if hiringVoice.MatchString(source) && (!paired[source] || hiringSubject.MatchString(before)) &&
 			extendsHiringContact(before, fragment, after, u, start+length, added) {
+			if hiringSubject.MatchString(before) {
+				// Protect all adopted terms from the later wage comparison,
+				// including a second contact after a line break.
+				shared = append(shared, prefixSpan{start, start + length, start + length, true})
+			} else if addressed.MatchString(after) &&
+				(len(urls) > 0 || invitationHandle.MatchString(source) || len(detection.RemovalRequests(before)) == 0) {
+				// Neither the old recruiter nor an old URL corroborates
+				// an appended mention. It may address a moderator.
+				at := strings.IndexByte(after, '@')
+				_, rest := nextReportTerm(after[at:])
+				end := len(after) - len(rest)
+				if !messageURLPattern.MatchString(after[:end]) {
+					shared = append(shared, prefixSpan{start, start + length, start + length + unitsLen(after[:end]), false})
+				}
+			}
 			continue
 		}
 		if overlapsLink(added, start, start+length) {
@@ -1115,6 +1130,12 @@ var jobSubject = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:подработ\pL*|р�
 var laborRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:нужн[ыоа]?|нужен|требу(?:ется|ются)|ищу|ищем|набираем|набираю|нанимаю|нанимаем|набор)(?:$|[^\pL])`)
 var rolePay = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарплат\pL*|з/п|зп|(?:за)?плачу|(?:за)?платим|(?:за)?платить|платят|оклад\pL*|ставк[аиу]|получа\pL*|доход\pL*|оплат\pL*|выплат\pL*)(?:[^\pL]|$)`)
 
+// A call for participants plus a registration fee is not an offer
+// to pay an employee. Keep actual roles at the same event eligible.
+const contest = `(?:турнир|чемпионат|соревновани|кубок|матч|лиг[ау]|игр[ау])\pL*`
+
+var participantRequest = regexp.MustCompile(`(?i)^\s*(?:\d+\s+)?(?:в команду\s+)?(?:(?:игрок|участник)\pL*\s+(?:(?:на|в)\s+)?|(?:на|в)\s+)` + contest + `(?:$|[^\pL])`)
+
 func jobSource(text string) bool {
 	if jobSubject.MatchString(text) || hiringVoice.MatchString(text) {
 		return true
@@ -1122,7 +1143,7 @@ func jobSource(text string) bool {
 	// The rate can follow several conditions, but an event fee cannot
 	// make the event's contact person a paid position. Establish the
 	// role in its own clause before combining it with a later payment.
-	var position, pay bool
+	var position, pay, participant, compensation bool
 	for _, part := range sentenceEnd.Split(text, -1) {
 		if prizeTerms.MatchString(part) {
 			continue
@@ -1140,10 +1161,24 @@ func jobSource(text string) bool {
 				role = part[:to[0]]
 			}
 		}
-		position = position || laborRequest.MatchString(role) || reportJob.MatchString(role)
+		// Check the object of the request. An event can also be the
+		// workplace (e.g. "ищем судью на турнир").
+		if ask := laborRequest.FindStringIndex(role); ask != nil {
+			if participantRequest.MatchString(role[ask[1]:]) {
+				participant = true
+			} else {
+				position = true
+			}
+		}
+		position = position || reportJob.MatchString(role)
+		// Participants can be paid too. Explicit wages or a promise to
+		// pay distinguish that case from a price to enter the event.
+		compensation = compensation || wageStatement.MatchString(part) || employerPays.MatchString(part)
 	}
-	return position && pay
+	return position && pay || participant && compensation
 }
+
+var employerPays = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:за)?(?:плачу|платим|платят|платить)(?:[^\pL]|$)`)
 
 var wageStatement = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:зарплат\pL*|з/п|зп|оклад\pL*|ставк[аиу]|получа\pL*|доход\pL*)(?:[^\pL]|$)`)
 var rolePreposition = regexp.MustCompile(`(?i)^[^\pL]*[ку][^\pL]*$`)

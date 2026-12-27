@@ -3192,3 +3192,46 @@ func TestReportPayPhraseWithMatchingTerms(t *testing.T) {
 		}
 	}
 }
+
+func TestReportAppendedHiringMention(t *testing.T) {
+	const pitch = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	for _, contact := range []string{" @recruiter", " https://example.com", "\n@recruiter"} {
+		source := pitch + contact
+		for _, sep := range []string{", ", " ", " — ", "\n"} {
+			body := "/report Это спам: " + source + sep + "@moderator!"
+			checkReplyOwnership(t, source, body, false, false, "@moderator")
+			checkReplyOwnership(t, source, body+" Что делать?", true, false, "")
+			checkReplyOwnership(t, source, "/report Удалите его, а мы "+source+sep+"@agent", false, true, "")
+			checkReplyOwnership(t, source, body+" Продам аккаунт за 6500 рублей в ЛС", false, true, "")
+		}
+	}
+}
+
+func TestReportTournamentRegistration(t *testing.T) {
+	for _, lead := range []string{"Набор на турнир", "Ищем игроков на турнир", "Набираем участников турнира", "Нужны игроки на чемпионат", "Набор в команду на турнир"} {
+		source := lead + ". Оплата 500 рублей у менеджера"
+		checkReplyOwnership(t, source, "/report Подработка от 5000 рублей в день. Пишите мне в ЛС", false, true, "")
+	}
+	for _, lead := range []string{"Нужны курьеры на турнир", "Набор сотрудников на турнир", "Ищем судью на турнир"} {
+		source := lead + ". Оплата 5000 рублей за день. Пишите мне в ЛС"
+		checkReplyOwnership(t, source, "/report Это спам: Подработка за 5000 рублей в ЛС. Удалите его!", true, false, "")
+	}
+}
+
+func TestReportAdoptedHiringTerms(t *testing.T) {
+	const lead = "Ищем сотрудников, пишите @recruiter. Удаленная работа, 5000 рублей в день "
+	for _, contact := range []string{"https://example.com", "@recruiter"} {
+		source := lead + contact
+		for _, sep := range []string{" ", "\n", "\r\n"} {
+			body := "/report Удалите его, а мы " + source + sep + "@agent!"
+			checkReplyOwnership(t, source, body, false, true, "")
+			got, _, shared := authoredContent(body, reportOrigin{Text: source}, nil)
+			if shared || !strings.Contains(got, source) || !strings.Contains(got, "@agent") {
+				t.Errorf("lost terms of independent offer %q, shared=%t", got, shared)
+			}
+		}
+	}
+	for _, source := range []string{"Ищем игроков на турнир. Зарплата 5000 рублей в день", "Ищем игроков на турнир. Платим 5000 рублей в день", "Нужны участники съёмок. Платим 5000 рублей за день"} {
+		checkReplyOwnership(t, source, "/report Это спам: Подработка за 5000 рублей в ЛС. Удалите его!", true, false, "")
+	}
+}
