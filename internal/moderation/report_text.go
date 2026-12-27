@@ -305,7 +305,11 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 		commandEnd = unitsLen(text[:strings.Index(text, word)+len(word)])
 	}
 	hasQuote := slices.ContainsFunc(entities, func(e messageEntity) bool { return e.Type == "blockquote" || e.Type == "expandable_blockquote" })
-	if !report && !hasQuote && !strings.Contains(text, ">") {
+	var requests [][]int
+	if !report {
+		requests = detection.RemovalRequests(text)
+	}
+	if !report && len(requests) == 0 && !hasQuote && !strings.Contains(text, ">") {
 		return text, entities, false
 	}
 
@@ -317,6 +321,14 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 		sharedPrefix = maskReportEvidence(u, original, source.newLinks(entities))
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
+	if len(requests) > 0 && remaining != "" && maskInformalReports(u, text, requests) {
+		remaining, links = u.Remaining(links)
+		// Treat residual complaint commentary as review-only, just like
+		// a quotation. A fresh pitch or destination is screened as usual.
+		if remaining != "" && len(links) == 0 && reportNarrative(remaining) && reportComment(remaining, true) {
+			return remaining, []messageEntity{{Type: "blockquote"}}, false
+		}
+	}
 	if report && remaining != "" && !sharedPrefix {
 		// Remove evidence and moderator-directed comments with their links
 		// before any price, handle or destination can count toward a sale.
@@ -634,7 +646,11 @@ func (topics reportTopics) separateProof(u telegramapi.TextMask, offset int, sen
 var (
 	reportedTerms       = regexp.MustCompile(`(?i)^[\s.]*(?:оплата|выплаты?|зарплата|ставка|вознаграждение)(?:\s|:|$)`)
 	reportedDestination = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?|(?:на)?писать|контакты?|связь|подробности)?[\s:—-]*(?:` + inbox + `\s*)?(?:` + salesHandle + `)?$`)
-	connectivityLead    = regexp.MustCompile(`(?i)(?:не работает|не открывается|не подключается|перестал работать|заблокирован)`)
+	connectivityLead    = regexp.MustCompile(`(?i)(?:не (?:работа|открыва|подключа|груз|загружа|звон|ловит)|перестал\pL* работать|заблокирован|тормоз|пропада\pL* (?:связь|сигнал|интернет))`)
+	networkSubject      = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:telegram|телеграм\pL*|звонк\pL*|связь|интернет|видео|сайт\pL*|соцсет\pL*|блокировк\pL*|соединени\pL*|доступ)(?:$|[^\pL])`)
+	// A blocked connection is not a request to block a user.
+	networkBlocked  = regexp.MustCompile(`(?i)заблокирован(?:а|ы|о)?(?:$|[^\pL])`)
+	supportQuestion = regexp.MustCompile(`(?i)^(?:есть |остались )?вопросы$`)
 )
 
 type reportedPassage struct {
@@ -649,10 +665,94 @@ func (p reportedPassage) continues(sentence string) bool {
 	if p.vpnLead && detection.ContinuesVPNPitch(s) && !reportNarrative(s) {
 		return true
 	}
-	if reportedDestination.MatchString(s) {
+	if reportedDestination.MatchString(s) || supportQuestion.MatchString(s) {
 		return true
 	}
 	return reportedTerms.MatchString(s) && !sellerVoice.MatchString(s) && !saleLabel.MatchString(s)
+}
+
+// Each connectivity question belongs to the introduced pitch until
+// the activation, a new product or a change of speaker. Ordinary questions
+// and calls to a moderator are not continuations.
+func connectivityPrompt(sentence string) bool {
+	return connectivityLead.MatchString(sentence) ||
+		(strings.Contains(sentence, "?") && networkSubject.MatchString(sentence))
+}
+
+func (p *reportedPassage) prefix(sentence string) int {
+	prefix := attributedPrefix(sentence)
+	if prefix == 0 && p.vpnLead && connectivityPrompt(sentence) &&
+		!sellerVoice.MatchString(sentence) && !saleLabel.MatchString(sentence) &&
+		!reportJob.MatchString(sentence) && !reportAccount.MatchString(sentence) &&
+		!speakerChange.MatchString(sentence) && !reportNarrative(networkBlocked.ReplaceAllString(sentence, " ")) {
+		return len(sentence)
+	}
+	if prefix == 0 && p.continues(sentence) {
+		prefix = len(sentence)
+	}
+	p.active = prefix > 0 && prefix == len(sentence)
+	// A bare reference ("он пишет о VPN") is not a speech introduction.
+	p.vpnLead = p.active && !invitationVerb.MatchString(sentence) &&
+		strings.ContainsAny(strings.TrimSpace(sentence), ":\r\n") &&
+		(reportVPN.MatchString(sentence) || connectivityPrompt(sentence))
+	return prefix
+}
+
+// Both explicit reports and moderator requests use the same boundaries.
+// Keep byte offsets in the source and UTF-16 offsets in the mask.
+func visitReportSentences(u telegramapi.TextMask, text string, visit func(sentence string, offset, prefix int)) {
+	var passage reportedPassage
+	start, offset := 0, 0
+	emit := func(end int) {
+		sentence := text[start:end]
+		visit(sentence, offset, passage.prefix(sentence))
+		start, offset = end, offset+unitsLen(sentence)
+	}
+	for _, end := range sentenceEnd.FindAllStringIndex(text, -1) {
+		if (text[end[0]] == '\n' || text[end[0]] == '\r') && introducesNextLine(text[start:end[1]], u[offset:]) {
+			continue
+		}
+		emit(end[1])
+	}
+	if start < len(text) {
+		emit(len(text))
+	}
+}
+
+// A plea to remove someone can follow a quoted offer without /report.
+// Remove only the attributed passage and the plea. Keep a separate ad on
+// either side, with only its own Telegram destinations, for all detectors.
+func maskInformalReports(u telegramapi.TextMask, text string, requests [][]int) bool {
+	masked := false
+	prev, offset := 0, 0
+	for _, req := range requests {
+		end := offset + unitsLen(text[prev:req[0]])
+		next := end + unitsLen(text[req[0]:req[1]])
+		// A quoted or hidden moderator request cannot delimit authored text.
+		if !slices.Contains(u[end:next], 0) {
+			body := u[offset:end]
+			start := -1
+			finish := func(to int) {
+				if start >= 0 && detection.ContinuesVPNPitch(body[start:to].Visible()) {
+					body.Remove(start, to-start)
+					u.Remove(end, next-end)
+					masked = true
+				}
+				start = -1
+			}
+			visitReportSentences(body, body.Visible(), func(sentence string, at, prefix int) {
+				if prefix > 0 && start < 0 {
+					start = at
+				}
+				if prefix < len(sentence) {
+					finish(at + unitsLen(sentence[:prefix]))
+				}
+			})
+			finish(len(body))
+		}
+		prev, offset = req[1], next
+	}
+	return masked
 }
 
 // Within a complaint the default attribution is to the reported user.
@@ -665,7 +765,7 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 	if at, _ := detection.OfferAttribution(text); at < 0 && !reportNarrative(text) && !topics.shared(text) {
 		return false
 	}
-	start, offset, passageStart := 0, 0, 0
+	offset, passageStart := 0, 0
 	soliciting, hasContact := false, false
 	finish := func() {
 		if !soliciting && passageStart < offset {
@@ -681,19 +781,8 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 		soliciting, hasContact = false, false
 		passageStart = offset
 	}
-	var reported reportedPassage
-	visit := func(end int) {
-		sentence := text[start:end]
-		prefix := attributedPrefix(sentence)
-		if prefix == 0 && reported.continues(sentence) {
-			prefix = len(sentence)
-		}
-		reported.active = prefix > 0 && prefix == len(sentence)
-		// Mentioning a VPN in a complaint does not attribute the next
-		// invitation to the seller. It must be an introduced excerpt.
-		reported.vpnLead = reported.active && !invitationVerb.MatchString(sentence) &&
-			strings.ContainsAny(strings.TrimSpace(sentence), ":\r\n") &&
-			(reportVPN.MatchString(sentence) || connectivityLead.MatchString(sentence))
+	visitReportSentences(u, text, func(sentence string, at, prefix int) {
+		offset = at
 		if prefix > 0 {
 			finish()
 			n := unitsLen(sentence[:prefix])
@@ -723,15 +812,8 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 			soliciting = soliciting || outreach || topics.standaloneListing(reportSource(sentence))
 			hasContact = hasContact || contact
 		}
-		start, offset = end, offset+n
-	}
-	for _, end := range sentenceEnd.FindAllStringIndex(text, -1) {
-		if (text[end[0]] == '\n' || text[end[0]] == '\r') && introducesNextLine(text[start:end[1]], u[offset:]) {
-			continue
-		}
-		visit(end[1])
-	}
-	visit(len(text))
+		offset += n
+	})
 	finish()
 	return true
 }

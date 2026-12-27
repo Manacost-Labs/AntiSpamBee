@@ -180,12 +180,12 @@ func IsAdDiscussion(m MessageContent) bool {
 			!containsAny(text, "в лс", "в лич", "в профиле", "в био") {
 			return true
 		}
-		// In an unformatted report, a moderator request can follow
-		// several sentences of quoted speech. Consider only activations
-		// inside that passage, never a later seller's own invitation.
+		// Raw OCR and other unstructured sources lack entity offsets.
+		// A moderator request must end this passage. Telegram messages
+		// have their attributed spans removed before scoring.
 		if start, end := OfferAttribution(raw); start >= 0 && !vpnInvitation(normalize(raw[:start])) {
 			if request := removalRequest.FindStringIndex(raw[end:]); request != nil &&
-				ContinuesVPNPitch(raw[end:end+request[0]]) && !vpnInvitation(normalize(raw[end+request[1]:])) {
+				strings.TrimSpace(raw[end+request[1]:]) == "" && ContinuesVPNPitch(raw[end:end+request[0]]) {
 				return true
 			}
 		}
@@ -209,7 +209,18 @@ func IsAdDiscussion(m MessageContent) bool {
 	return false
 }
 
-var removalRequest = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:удалите|забаньте|заблокируйте|проверьте)\s+(?:его|е[её]|их|это|сообщение)(?:$|[^\pL])`)
+const requestBreak = `[\s\p{Z}.!?,…;:—–-]`
+
+var removalRequest = regexp.MustCompile(`(?i)(?:^|` + requestBreak + `+)(?:пожалуйста` + requestBreak + `+)?` +
+	`(?:удалите|забаньте|заблокируйте|проверьте)\s+(?:его|е[её]|их|это|сообщение)` +
+	`(?:` + requestBreak + `+(?:пожалуйста|спасибо))*` + `(?:$|` + requestBreak + `+)`)
+
+// RemovalRequests returns byte ranges of moderator requests and adjacent
+// punctuation. Callers must still establish authorship of the reported text.
+func RemovalRequests(text string) [][]int {
+	return removalRequest.FindAllStringIndex(text, -1)
+}
+
 var invitationEnd = regexp.MustCompile(`[?!…]|\.(?:\s|$)|[\r\n]`)
 
 func hasVPNInvitationSentence(raw string) bool {

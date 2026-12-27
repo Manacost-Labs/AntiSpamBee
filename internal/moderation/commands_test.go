@@ -1292,10 +1292,23 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 	const account = "Продам аккаунт за 5000 рублей"
 	const hiring = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите нашему администратору @recruiter"
 	const reported = "По его словам нужны курьеры за 13000 рублей за смену в ЛС."
+	const activation = "Подключись к бесплатному VPN https://example.com."
+	const outage = "Он пишет:\nНе работает Telegram? Не работают звонки? "
 	for _, tc := range []struct {
 		source, tail string
 		promoting    bool
 	}{
+		{delivery, "Он предлагает: Не открываются сайты? Телеграм заблокирован? Не работают звонки? Пропадает связь? Подключись к бесплатному VPN https://example.com. Удалите его!", false},
+		{delivery, outage + activation + " Удалите его!", false},
+		{delivery, outage + "Не открываются сайты? " + activation + " Удалите его!", false},
+		{delivery, "Он пишет:\nНе работают звонки?\r\nTelegram тормозит?\r\n" + activation + " Удалите его!", false},
+		{delivery, "Он пишет: Не работает Telegram?\n\nПропадает связь?\nНе грузятся видео?\n" + activation + " Удалите его!", false},
+		{delivery, outage + activation + " Удалите его! " + remote, true},
+		{delivery, outage + "Я продаю аккаунты за 6500 рублей в ЛС", true},
+		{delivery, outage + "Подключись к моему бесплатному VPN https://example.com", true},
+		{delivery, outage + "Нужны курьеры. Оплата 13000 рублей за смену. Пишите в ЛС.", true},
+		{delivery, outage + "Удалите его! " + activation, true},
+		{delivery, outage + "Привет! " + activation, true},
 		{"Привет", "Он пишет: Бесплатный VPN. Я продаю аккаунты за 6500 рублей, переходи на https://vpn.example.com", true},
 		{"Привет", "Он пишет: Бесплатный VPN. Я продаю аккаунты за 6500 рублей, подключись к VPN https://example.com", true},
 		{"Привет", "Он пишет: Бесплатный VPN. Подключись к моему бесплатному VPN https://example.com", true},

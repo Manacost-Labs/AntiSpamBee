@@ -516,3 +516,63 @@ func TestVPNActivationBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestInformalReportBounds(t *testing.T) {
+	const complaint = "Он предлагает: подключись к бесплатному VPN https://example.com. Удалите его!"
+	const multi = "Он пишет:\nНе работает Telegram? Не работают звонки? Подключись к бесплатному VPN https://example.com. Удалите его!"
+	const job = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
+	const sale = "Я продаю аккаунты за 6500 рублей в ЛС"
+	for _, report := range []string{complaint, multi,
+		"Он предлагает: Не открываются сайты? Телеграм заблокирован? Не работают звонки? Пропадает связь? Подключись к бесплатному VPN https://example.com. Удалите его!",
+		"Он предлагает: подключись к бесплатному VPN https://example.com, удалите его!",
+		"Он предлагает: подключись к бесплатному VPN https://example.com. Пожалуйста, удалите его!",
+		"Он предлагает: подключись к бесплатному VPN https://example.com. Удалите его, пожалуйста!",
+		"Он пишет: Подключись к бесплатному VPN https://example.com. Есть вопросы? Пиши в ЛС! Удалите его!",
+	} {
+		for _, score := range []float64{0, .96} {
+			model := availableSignal(detection.SemanticMessageDetector, score, .96, 1)
+			for _, note := range []string{"", " Спасибо!", " Он уже обманул людей.", " Сообщите, когда проверите."} {
+				if out := coverageDecision(t, report+note, false, detection.Profile{}, model, model); len(out.Actions) > 0 {
+					t.Errorf("complaint %q led to %s", report+note, out.Decision.AuthorizedAction)
+				}
+			}
+			for _, ad := range []string{job, sale, "Подключись к бесплатному VPN https://example.net"} {
+				for _, message := range []string{report + " " + ad, ad + ".\n" + report} {
+					kept, _ := authoredText(message, "", nil)
+					if reportSource(kept) != reportSource(ad) {
+						t.Errorf("retained %q, want only %q", kept, ad)
+					}
+					out := coverageDecision(t, message, false, detection.Profile{}, model, model)
+					if !hasAction(out, ActionDeleteMessage) || !hasAction(out, ActionBanUser) {
+						t.Errorf("independent ad %q got %s", message, out.Decision.AuthorizedAction)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestInformalReportLinks(t *testing.T) {
+	const header = "👋 Он предлагает: подключись к бесплатному VPN здесь. Удалите его!\r\n"
+	const ad = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите сюда"
+	for _, field := range []string{"text", "caption"} {
+		key := "entities"
+		if field == "caption" {
+			key = "caption_entities"
+		}
+		for _, tailLink := range []bool{false, true} {
+			links := []messageEntity{{Type: "text_link", Offset: unitsLen("👋 Он предлагает: подключись к бесплатному VPN "), Length: 5, URL: "https://reported.example"}}
+			if tailLink {
+				links = append(links, messageEntity{Type: "text_link", Offset: unitsLen(header+ad) - 4, Length: 4, URL: "https://new.example"})
+			}
+			payload, err := json.Marshal(map[string]any{"message": map[string]any{field: header + ad, key: links}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := messageContent(payload)
+			if got.Text+got.Caption != ad || got.HasLink != tailLink || (tailLink && (len(got.URLs) != 1 || got.URLs[0] != "https://new.example")) {
+				t.Errorf("%s tailLink=%t content=%+v", field, tailLink, got)
+			}
+		}
+	}
+}
