@@ -524,6 +524,25 @@ var speakerChange = regexp.MustCompile(`(?i)[,;—–]\s*(?:а|но)\s+(?:я|м�
 
 var speechInbox = regexp.MustCompile(`(?i)^\s+(?:мне\s+)?` + inbox + `$`)
 
+// A speech break belongs between the attribution and the product.
+// Exclude URL schemes and hyphens within a word.
+var speechBreak = regexp.MustCompile(`[\r\n]|[:,;](?:[^/]|$)|(?:^|[\s\p{Z}])[–—-]|[–—-](?:[\s\p{Z}]|$)`)
+
+func introducesPitch(sentence string) bool {
+	_, end := detection.OfferAttribution(sentence)
+	if end < 0 {
+		return false
+	}
+	tail := strings.TrimRightFunc(sentence[end:], unicode.IsSpace)
+	// Informal reports often omit punctuation before a direct question.
+	if activationLead(tail) {
+		return true
+	}
+	topic := reportVPN.FindStringIndex(tail)
+	sep := speechBreak.FindStringIndex(tail)
+	return topic != nil && sep != nil && sep[0] <= topic[0]
+}
+
 // A line break can separate a speech introduction from its object.
 // Join only the next statement. A copied or quoted span, already masked
 // in Telegram coordinates, fills that role even if it is now invisible.
@@ -533,7 +552,7 @@ func introducesNextLine(line string, mask telegramapi.TextMask) bool {
 		return false
 	}
 	_, end := detection.OfferAttribution(header)
-	if end < 0 || (end < len(header) && strings.TrimRight(header, ":–—-") == header && !speechInbox.MatchString(header[end:])) {
+	if end < 0 || (end < len(header) && strings.TrimRight(header, ":;,–—-") == header && !speechInbox.MatchString(header[end:])) {
 		return false
 	}
 	return !slices.Contains(mask[unitsLen(header):unitsLen(line)], 0)
@@ -690,9 +709,7 @@ func (p *reportedPassage) prefix(sentence string) int {
 	}
 	p.active = prefix > 0 && prefix == len(sentence)
 	// A bare reference ("он пишет о VPN") is not a speech introduction.
-	p.vpnLead = p.active && !invitationVerb.MatchString(sentence) &&
-		strings.ContainsAny(strings.TrimSpace(sentence), ":\r\n") &&
-		(reportVPN.MatchString(sentence) || activationLead(sentence))
+	p.vpnLead = p.active && !invitationVerb.MatchString(sentence) && introducesPitch(sentence)
 	return prefix
 }
 
@@ -744,6 +761,27 @@ func maskCitedOffers(u telegramapi.TextMask, text string, requests [][]int) bool
 	return masked
 }
 
+// A request is its own clause on either side of an offer, even when
+// the two share a sentence. Visit it as excluded text so the caller
+// evaluates each adjacent passage with its own contacts and prices.
+func visitReportClauses(u telegramapi.TextMask, text string, visit func(string, int, int)) {
+	start, offset := 0, 0
+	emit := func(end int) {
+		visitReportSentences(u[offset:], text[start:end], func(sentence string, at, prefix int) {
+			visit(sentence, offset+at, prefix)
+		})
+		offset += unitsLen(text[start:end])
+	}
+	for _, req := range detection.RemovalRequests(text) {
+		emit(req[0])
+		plea := text[req[0]:req[1]]
+		visit(plea, offset, len(plea))
+		offset += unitsLen(plea)
+		start = req[1]
+	}
+	emit(len(text))
+}
+
 // Within a complaint the default attribution is to the reported user.
 // Keep each independent solicitation and its supporting sentences. A
 // moderator request separates two passages: a new ad after that request
@@ -770,7 +808,7 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 		soliciting, hasContact = false, false
 		passageStart = offset
 	}
-	visitReportSentences(u, text, func(sentence string, at, prefix int) {
+	visitReportClauses(u, text, func(sentence string, at, prefix int) {
 		offset = at
 		if prefix > 0 {
 			finish()

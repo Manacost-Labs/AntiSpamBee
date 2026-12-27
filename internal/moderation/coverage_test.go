@@ -523,6 +523,8 @@ func TestInformalReportBounds(t *testing.T) {
 	const job = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
 	const sale = "Я продаю аккаунты за 6500 рублей в ЛС"
 	for _, report := range []string{complaint, multi,
+		"Он пишет — Не работает Telegram? Подключись к бесплатному VPN https://example.com, удалите его!",
+		"Он пишет мне в ЛС – Не работает Telegram? Подключись к бесплатному VPN https://example.com. Удалите его!",
 		"Он пишет: Подключись к бесплатному VPN\nhttps://example.com. Удалите его!",
 		"Он пишет: Подключись к бесплатному VPN. Ссылка https://example.com. Удалите его!",
 		"Он пишет: Не работает телега? Не открываются чаты? Бесплатный VPN. Подключайся https://example.org. Удалите его!",

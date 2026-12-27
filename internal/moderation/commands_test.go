@@ -1319,6 +1319,29 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		{"Привет", outage + "Подключись к моему бесплатному VPN https://example.com. Удалите его!", true},
 		{"Привет", "Он пишет: Продам аккаунт за 6500 рублей. " + activation + " Удалите его!", true},
 		{"Привет", "Он пишет: Бесплатный VPN. " + remote + ". Удалите его!", true},
+		{delivery, "Он пишет — Не работает Telegram? Подключись к бесплатному VPN https://example.com, удалите его!", false},
+		{delivery, "Он пишет мне в ЛС – Не работает Telegram? " + activation + " Удалите его!", false},
+		{delivery, "Он пишет-Не работает Telegram? " + activation, false},
+		{delivery, "Он пишет, мол, Не работает Telegram? " + activation, false},
+		{delivery, "Он пишет Не работает Telegram? " + activation + " Удалите его!", false},
+		{delivery, "Он пишет — Не работает Telegram? " + activation + " Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", true},
+		{"Привет", "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", true},
+		{"Привет", "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС https://example.com", true},
+		{delivery, "Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС @recruiter", true},
+		{"Привет", "Пожалуйста, забаньте его — " + remote, true},
+		{"Привет", "Удалите его, нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Пишите в ЛС", true},
+		{account, "Удалите его; " + remote, true},
+		{"Привет", remote + ", удалите его!", true},
+		{delivery, "Удалите его, он просит писать в ЛС. Он выманил деньги.", false},
+		{account, "Удалите его, @admin, он продает аккаунты за 5000 рублей в ЛС.", false},
+		{delivery, "Прислали такое:\n" + activation + " Удалите его!", false},
+		{delivery, "Пишет вот что:\n" + activation + " Удалите его!", false},
+		{delivery, "Он предлагает в чате:\n" + activation + " Удалите его!", false},
+		{delivery, "Прислали такое:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Пишет вот что:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он предлагает в чате:\nНужны курьеры за 13000 рублей за смену в ЛС. Удалите его!", false},
+		{delivery, "Он предлагает в чате:\nБесплатный VPN. Подключись https://example.com. Удалите его!", false},
+		{delivery, "Он пишет о VPN-сервисах. " + activation, true},
 		{delivery, outage + activation + " Удалите его!", false},
 		{delivery, outage + "Не открываются сайты? " + activation + " Удалите его!", false},
 		{delivery, "Он пишет:\nНе работают звонки?\r\nTelegram тормозит?\r\n" + activation + " Удалите его!", false},
@@ -1451,6 +1474,25 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 				} else if cmd.reportedUser != 19 || len(st.outcome.Actions) != 0 || kept != "" {
 					t.Errorf("group=%d score=%.2f complaint %q retained=%q report=%d decision=%s", chat, score, tc.tail, kept, cmd.reportedUser, st.outcome.Decision.AuthorizedAction)
 				}
+			}
+		}
+	}
+}
+
+func TestReportAttributionAndModeratorSeparators(t *testing.T) {
+	const vpn = "Подключись к бесплатному VPN https://example.com"
+	const hire = "а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите сюда"
+	for _, intro := range []string{": ", " — ", " – ", "-", "\r\n", " мне в ЛС — ", ", мол, "} {
+		before := "/report 👋 Он пишет" + intro + "Не работает Telegram? "
+		for _, separator := range []string{", ", " — ", "; ", "! ", "\n"} {
+			body := before + vpn + ", удалите его" + separator
+			links := []messageEntity{
+				{Type: "text_link", Offset: unitsLen(before), Length: 10, URL: "https://reported.example"},
+				{Type: "text_link", Offset: unitsLen(body+hire) - 4, Length: 4, URL: "https://seller.example"},
+			}
+			text, kept := authoredText(body+hire, "Привет", links)
+			if text != hire || len(kept) != 1 || kept[0].URL != "https://seller.example" {
+				t.Errorf("intro=%q separator=%q retained %q with links %v", intro, separator, text, kept)
 			}
 		}
 	}
