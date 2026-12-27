@@ -4,6 +4,10 @@ import "strings"
 
 // ImageAttachment contains Telegram photos and images sent as documents.
 type ImageAttachment struct {
+	Contact *struct {
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+	} `json:"contact"`
 	Video     *ExtraMedia `json:"video"`
 	VideoNote *ExtraMedia `json:"video_note"`
 	Animation *ExtraMedia `json:"animation"`
@@ -18,6 +22,7 @@ type ImageAttachment struct {
 		Height   int64  `json:"height"`
 	} `json:"photo"`
 	Document *struct {
+		FileName string `json:"file_name"`
 		FileID   string `json:"file_id"`
 		UniqueID string `json:"file_unique_id"`
 		FileSize int64  `json:"file_size"`
@@ -29,6 +34,16 @@ type ImageAttachment struct {
 func (attachment *ImageAttachment) StableImageID() string {
 	if attachment == nil {
 		return ""
+	}
+	for _, media := range []*ExtraMedia{attachment.Sticker, attachment.Video, attachment.VideoNote, attachment.Animation} {
+		if media != nil && media.UniqueID != "" {
+			return "media:" + media.UniqueID
+		}
+	}
+	if doc := attachment.Document; doc != nil && doc.UniqueID != "" {
+		if kind, _ := attachment.LocalMedia(); kind == "video" {
+			return "media:" + doc.UniqueID
+		}
 	}
 	best := attachment.BestImageFileID(0)
 	if best == "" {
@@ -76,6 +91,7 @@ func (attachment *ImageAttachment) BestImageFileID(maxBytes int64) string {
 
 // ExtraMedia is a Telegram attachment with a bounded local extraction path.
 type ExtraMedia struct {
+	UniqueID  string `json:"file_unique_id"`
 	FileID    string `json:"file_id"`
 	Animated  bool   `json:"is_animated"`
 	Video     bool   `json:"is_video"`

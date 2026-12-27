@@ -84,7 +84,7 @@ func TestPrivateMediaReviewUsesLocalTextOnly(t *testing.T) {
 			{"Не жми на рекламу VPN", false, false},
 			{"Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в лс", true, false},
 			{"Всем привет как вам новая карта", false, false},
-			{"", false, true},
+			{"", strings.Contains(tc.body, `"sticker"`), true},
 		} {
 			s := &recordingStore{}
 			local := &mediaReaderStub{recognized: input.text, failed: input.fail}

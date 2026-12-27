@@ -246,11 +246,20 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		}
 	}
 	var mediaHint *detection.Signal
+	var reviewReason string
+	inGroup := target.actionTarget().Kind == TargetMessage && slices.Contains(p.operationsChatIDs, target.ChatID)
 	localWarning := false
-	if reader, ok := p.imageText.(localMediaExtractor); ok && slices.Contains(p.operationsChatIDs, target.ChatID) {
-		if kind, id := attachment.LocalMedia(); id != "" {
+	if reader, ok := p.imageText.(localMediaExtractor); ok && inGroup {
+		kind, id := attachment.LocalMedia()
+		if attachment != nil && attachment.Sticker != nil && id == "" {
+			reviewReason = ReasonUnreadableSticker
+		}
+		if id != "" {
 			recognized, err := reader.ExtractMedia(ctx, kind, id)
 			if err != nil {
+				if attachment.Sticker != nil {
+					reviewReason = ReasonUnreadableSticker
+				}
 				failure := ocrErrorSignal()
 				failure.Detector = "media." + kind
 				failure.DetectorVersion = "local-extraction-v1"
@@ -289,6 +298,20 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		}
 		if profile.Username == "" {
 			profile.Username = target.Username
+		}
+		if ch := profile.PersonalChannel; inGroup && ch != nil && detection.ReviewOffer(detection.MessageContent{Text: ch.Title, Caption: ch.Description}) {
+			reviewReason = ReasonLocalProfileOffer
+		}
+		// Incomplete channel metadata can support human review only.
+		if err != nil && profile.PersonalChannel != nil {
+			partial := p.detector.Analyze(detection.Profile{PersonalChannel: profile.PersonalChannel})
+			if inGroup && partial.EvidenceExcerpt != "" {
+				reviewReason = ReasonLocalProfileOffer
+			}
+			profile.PersonalChannel = nil
+		}
+		if inGroup && detection.ReviewOffer(detection.MessageContent{Text: profile.DisplayName, Caption: profile.Bio}) {
+			reviewReason = ReasonLocalProfileOffer
 		}
 		if err == nil || profile.DisplayName != "" || profile.Username != "" || profile.Bio != "" {
 			profileContext = profile
@@ -400,12 +423,27 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 	autobanDisabled := false
 	moderatorChatID := int64(0)
 	policy := CommunityPolicy{ChatID: target.ChatID, ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true}
-	operations := knownMessageAuthor && slices.Contains(p.operationsChatIDs, target.ChatID)
+	operations := knownMessageAuthor && inGroup
 	var indicators []CampaignIndicator
 	if operations && !discussion {
 		indicators = campaignIndicators(p.campaignKey, message, attachment.StableImageID())
 	}
-	needsReviewPolicy := operations && (len(indicators) > 0 || ocrFailureSignal != nil || slices.ContainsFunc(signals, func(signal detection.Signal) bool {
+	if inGroup && !discussion && attachment != nil {
+		// Metadata stays local. A shared contact is not the message author.
+		var metadata detection.MessageContent
+		if contact := attachment.Contact; contact != nil {
+			metadata.Text = strings.TrimSpace(contact.FirstName + " " + contact.LastName)
+		}
+		if doc := attachment.Document; doc != nil {
+			metadata.Caption = doc.FileName
+		}
+		if detection.ReviewOffer(message) || detection.ReviewOffer(metadata) {
+			reviewReason = ReasonLocalOffer
+		} else if ocrFailureSignal != nil && detection.MediaInvitation(message.Caption) {
+			reviewReason = ReasonUnreadableMedia
+		}
+	}
+	needsReviewPolicy := reviewReason != "" || operations && (len(indicators) > 0 || ocrFailureSignal != nil || slices.ContainsFunc(signals, func(signal detection.Signal) bool {
 		return signal.Detector == detection.SemanticMessageDetector && signal.Status == detection.StatusError
 	}))
 	if preliminary.AuthorizedAction != ActionAllow || needsReviewPolicy {
@@ -476,6 +514,14 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		decision.AuthorizedAction = ActionReview
 		decision.AuthorizationReason = ReasonMediaAnalysisUnavailable
 	}
+	// Triage follows retries and verification, so weak local signals cannot
+	// suppress a retry, participate in model confirmation or authorize actions.
+	if !isProtected && reviewReason != "" && (decision.AuthorizedAction == ActionAllow ||
+		(decision.AuthorizedAction == ActionReview && !decision.NeedsModeratorReview())) {
+		decision.RecommendedAction = ActionReview
+		decision.AuthorizedAction = ActionReview
+		decision.AuthorizationReason = reviewReason
+	}
 	if len(indicators) > 0 && !isProtected {
 		kinds, err := p.campaigns.ObserveCampaign(ctx, event.TenantID, actionTarget, indicators, isAutomaticAction(decision.AuthorizedAction))
 		if err != nil {
@@ -514,6 +560,9 @@ func (p *Processor) Process(ctx context.Context, event events.TelegramUpdate) er
 		evidence = newEvidence(actionTarget, message, profileContext, signals, decision, policy, isProtected)
 		evidence.AuthorUsername = messageAuthorUsername(event.Payload)
 		evidence.EvaluationSample = sampled
+		if operations && decision.NeedsModeratorReview() {
+			evidence.BindCampaign(event.EventID, indicators)
+		}
 	}
 	if err := p.store.RecordTerminal(ctx, event, Outcome{
 		State:       state,

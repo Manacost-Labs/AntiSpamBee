@@ -58,10 +58,18 @@ func enqueueReview(ctx context.Context, tx pgx.Tx, event events.TelegramUpdate, 
 
 func reviewReason(reason string) string {
 	switch reason {
+	case moderation.ReasonUnreadableMedia:
+		return "не удалось проверить вложение с рекламным призывом"
+	case moderation.ReasonUnreadableSticker:
+		return "не удалось проверить стикер, посмотрите его в группе"
+	case moderation.ReasonLocalOffer:
+		return "возможное рекламное предложение в сообщении"
+	case moderation.ReasonLocalProfileOffer:
+		return "проверьте имя автора, описание профиля и личный канал"
 	case moderation.ReasonAdvertisingNotConfirmed:
 		return "модели разошлись или подтверждение недоступно"
 	case moderation.ReasonRepeatedCampaign:
-		return "несколько авторов используют один рекламный контакт, ссылку или изображение"
+		return "несколько авторов используют один рекламный контакт, ссылку или вложение"
 	case moderation.ReasonMessageEvidenceRequired, moderation.ReasonInsufficientEvidence:
 		return "не хватает подтверждения для автоматического удаления"
 	case moderation.ReasonAutomaticActionsDisabled:
@@ -116,6 +124,18 @@ func (s *Store) ResolveReview(ctx context.Context, tenant, eventID string, moder
 		return false, fmt.Errorf("resolve moderation review: %w", err)
 	}
 	if spam {
+		// Match only evidence present in the reviewed edit. Older snapshots
+		// have no tags and cannot promote unrelated observations.
+		if _, err := tx.Exec(ctx, `UPDATE moderation_campaign_observations o SET confirmed_advertising=TRUE
+			FROM moderation_evidence e
+			WHERE e.event_id=$1 AND e.tenant_id=$2 AND o.tenant_id=e.tenant_id
+			AND o.chat_id=e.chat_id AND o.message_id=e.message_id AND o.user_id=$3
+			AND o.observed_at>=now()-interval '45 minutes' AND NOT o.confirmed_advertising
+			AND (e.snapshot->'CampaignTags') ? encode(sha256(convert_to(
+				e.event_id::text || ':' || o.kind || ':' || encode(o.fingerprint,'hex'),'UTF8')),'hex')`,
+			eventID, tenant, userID); err != nil {
+			return false, fmt.Errorf("confirm reviewed campaign: %w", err)
+		}
 		if _, err := tx.Exec(ctx, `UPDATE moderation_events SET terminal_state='DECIDED_PENDING_ACTION',processed_at=now() WHERE event_id=$1`, eventID); err != nil {
 			return false, err
 		}

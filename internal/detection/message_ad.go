@@ -446,10 +446,10 @@ func (d *MessageAdDetector) MediaOffer(value string, sticker bool) bool {
 		return true
 	}
 	text := normalize(value)
+	if reviewPitch(value, text) {
+		return true
+	}
 	if containsOfferToken(text, "vpn", "впн") {
-		if containsOfferToken(text, "жми", "нажми", "кликай") && !containsAny(text, "не жми", "не нажми", "не кликай") {
-			return true
-		}
 		// Sticker artwork can leave only the product name and OCR debris.
 		// Keep this weak signal out of ordinary video and audio transcripts.
 		if sticker && !strings.Contains(value, "?") && stickerLabelOnly(text) {
