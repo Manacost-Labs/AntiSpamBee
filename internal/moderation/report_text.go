@@ -141,14 +141,16 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 	for _, match := range pattern.FindAllStringIndex(text, -1) {
 		before, after := text[:match[0]], text[match[1]:]
 		prev, _ := utf8.DecodeLastRuneInString(before)
-		if before != "" && (unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
+		if before != "" && (unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_') {
 			continue
 		}
 		next, _ := utf8.DecodeRuneInString(after)
 		// A symbol (including an emoji) separates a complete copy just
 		// like punctuation. Never infer a sale from a price or a handle
 		// somewhere else in a complaint.
-		if unicode.IsLetter(next) || unicode.IsDigit(next) {
+		// An underscore continues a Telegram handle just like a letter
+		// or digit. Never strip the prefix of a different destination.
+		if unicode.IsLetter(next) || unicode.IsDigit(next) || next == '_' {
 			continue
 		}
 		fragment := text[match[0]:match[1]]
@@ -340,14 +342,18 @@ var (
 	reportedContact   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:просит|просят|(?:по)?просил[аи]?|велел[аи]?|сказал[аи]?|призыва(?:ет|ют)|предлага(?:ет|ют)|не (?:надо |нужно |стоит |следует )?(?:на)?писать)(?:[^\pL]|$)`)
 	negatedInvitation = regexp.MustCompile(`(?i)(?:^|[^\pL])не\s+(?:(?:на)?пиши(?:те)?|` + salesInvitation + `|` + sellerVerbs + `|` + offerLabels + `)(?:[^\pL]|$)`)
 	proofLabel        = regexp.MustCompile(`(?i)(?:^|[^\pL])((?:скрин(?:шот)?|пруф|доказательств|переписк)\pL*)`)
-	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + ` (?:в лс|в личку))|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
+	directContact     = regexp.MustCompile(`(?i)(?:(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + `)\s+(?:мне|нам|в лс|в личку|в личные сообщения|в директ)|(?:^|[,.!?:;—\r\n])\s*(?:подробности|контакты|заявки|связь)\s*[:—-]?\s*(?:` + salesHandle + `|в лс|в личк[еу]))(?:[^\pL]|$)`)
 	sellerContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:(?:на)?пиши(?:те)?|` + contactInvitation + `(?: с)?|контакты|заявки|подробности|связь)[\s:—-]+` + salesHandle + `(?:[^\pL\pN_]|$)`)
-	addressed         = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
-	sourceOwner       = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:него|не[её]|них)(?:[^\pL]|$)`)
-	lossNarrative     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
-	contactCTA        = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
-	reportContact     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
-	reportRequest     = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|мошенни|оскорб|спам|скам|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
+	// An addressee before the request is not the seller's destination.
+	// Keep instructions such as "@moderator, напишите ему" separate
+	// from a description and its reported amount in another sentence.
+	addressedRequest = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_])` + salesHandle + `[\s,.:;—–-]+(?:пожалуйста[\s,]+)?(?:(?:на)?пиши(?:те)?|` + contactInvitation + `)(?:[^\pL]|$)`)
+	addressed        = regexp.MustCompile(`(?i)^[\s,.:;—–-]*` + salesHandle + `(?:[^\pL\pN_]|$)`)
+	sourceOwner      = regexp.MustCompile(`(?i)(?:^|[^\pL])у (?:него|не[её]|них)(?:[^\pL]|$)`)
+	lossNarrative    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:выманил|украл|забрал|обманул|кинул|разв[её]л|взял|потерял|лишил|вытянул|вымогал|потребовал|списал|похитил|отдал|перев[её]л|заплатил|отправил)(?:а|и|о)?(?:[^\pL]|$)`)
+	contactCTA       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:пиши(?:те)?|контакты|заявки|подробности|связь)(?:[^\pL]|$)`)
+	reportContact    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:в (?:лс|личк[еу]|личные сообщения|директ|био|профиле)|(?:на)?пиши(?:те)?|обращай(?:ся|тесь)|переходи(?:те)?|связь|контакты|подробности|заявки)(?:[^\pL]|$)`)
+	reportRequest    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:модератор|админ|забан|заблокир|бань|снеси|проверь|провери|разбер|удали|выгон|кикни|предупред|предупрежд|мошенни|оскорб|спам|скам|обман|наруш|жалоб|доказательств|рассыл|присыл|написал|пишет|прислал|предлагал)\pL*(?:[^\pL]|$)`)
 )
 
 // A compact listing can be a solicitation without a verb. Require the
@@ -379,10 +385,17 @@ func sameReportSubject(text, original string) bool {
 }
 
 func reportNarrative(text string) bool {
-	return reportRequest.MatchString(text) || reportedContact.MatchString(text) || lossNarrative.MatchString(text) ||
+	return reportRequest.MatchString(text) || addressedRequest.MatchString(text) || reportedContact.MatchString(text) || lossNarrative.MatchString(text) ||
 		proofLabel.MatchString(text) || negatedInvitation.MatchString(text) || sourceOwner.MatchString(text) ||
 		(addressed.MatchString(text) && saleLabel.MatchString(text))
 }
+
+// Distinguish an author's hiring statement from a paraphrase of
+// the reported job. A price and "писать в ЛС" alone are ambiguous.
+var hiringVoice = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` +
+	`(?:ищу|ищем|набираю|набираем|требуются|нужны|нанимаю|нанимаем) (?:людей|человек|сотрудник|команд|работник|курьер|ребят|водител)|` +
+	`(?:у (?:меня|нас) (?:есть )?|есть |предлага(?:ю|ем) )(?:(?:быстрая|легкая|лёгкая|разовая) )?(?:подработк|работ)` +
+	`)\pL*(?:[^\pL]|$)`)
 
 // Evaluate a whole passage: a position, rate and call to action may
 // occupy different sentences. A service verb such as "сделаю" only
@@ -405,6 +418,10 @@ func independentOffer(passage string, hasLink bool) bool {
 	}
 	for _, reason := range signal.ReasonCodes {
 		switch reason {
+		case detection.ReasonMassJobOffer:
+			if hiringVoice.MatchString(strings.Join(strings.Fields(passage), " ")) {
+				return true
+			}
 		case detection.ReasonRecruitmentSpam, detection.ReasonServiceOffer,
 			detection.ReasonEducationDocumentOffer, detection.ReasonInformalJobOffer,
 			detection.ReasonOpaqueTradeOffer, detection.ReasonAdultContent:
@@ -488,8 +505,8 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 		// An instruction to reply can address a moderator. Within a
 		// complaint, require a distinct seller or an authored offer.
 		ownOffer := strings.Contains(strings.ToLower(affirmative), "у меня") && saleLabel.MatchString(affirmative)
-		outreach := ownTrade.MatchString(affirmative) || sellerContact.MatchString(affirmative) ||
-			((!narrative || ownOffer) && directContact.MatchString(affirmative))
+		contact := sellerContact.MatchString(affirmative) || directContact.MatchString(affirmative)
+		outreach := ownTrade.MatchString(affirmative) || (contact && (!narrative || ownOffer))
 		if proofLabel.MatchString(sentence) {
 			outreach = separateProof(u, offset, sentence)
 		}

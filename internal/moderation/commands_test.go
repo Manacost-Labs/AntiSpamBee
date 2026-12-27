@@ -728,6 +728,20 @@ func TestOnlyAuthoredTextCanEnforce(t *testing.T) {
 		{"trade evidence after contact", "/report Продажа аккаунтов за 5000 рублей в ЛС, обращайтесь ко мне, скрины дам. Удалите его!", "[]", false, true, false},
 		{"trade evidence before contact", "/report Вот скриншот, продажа аккаунтов за 5000 рублей в ЛС, свяжитесь со мной. Удалите его!", "[]", false, true, false},
 		{"trade report details", "/report Там продажа аккаунтов за 5000 рублей в ЛС, свяжитесь со мной, расскажу. Удалите его!", "[]", false, true, false},
+		{"loss moderator direction", "/report Подработка за 5000 рублей в ЛС. @admin, напишите ему предупреждение. Удалите его!", "[]", false, true, false},
+		{"trade moderator contacts suspect", "/report Продажа аккаунтов за 5000 рублей в ЛС. @admin, напишите @suspect предупреждение. Удалите его!", "[]", false, true, false},
+		{"trade moderator contacts suspect first", "/report @admin, напишите @suspect пожалуйста. Продажа аккаунтов за 5000 рублей в ЛС. Удалите его!", "[]", false, true, false},
+		{"loss moderator follows warning", "/report Подработка за 5000 рублей в ЛС. Напишите @suspect предупреждение, @admin. Удалите его!", "[]", false, true, false},
+		{"loss moderator request contact", "/report Подработка за 5000 рублей в ЛС. @admin, пожалуйста, напишите мне в личку. Удалите его!", "[]", false, true, false},
+		{"trade moderator direction", "/report Продажа аккаунтов за 5000 рублей в ЛС. @admin, напишите ему предупреждение. Удалите его!", "[]", false, true, false},
+		{"trade moderator direction foreign", "/report@AnotherBot Продажа аккаунтов за 5000 рублей в ЛС. @admin, напишите ему предупреждение. Удалите его!", "[]", false, false, false},
+		{"loss moderator direction first", "/report @moderator_123, напишите ему предупреждение. Подработка за 5000 рублей в ЛС. Удалите его!", "[]", false, true, false},
+		{"loss moderator instruction", "/report Подработка за 5000 рублей в ЛС. @helper_123, напишите, что делать. Удалите его!", "[]", false, true, false},
+		{"trade moderator instruction", "/report Продажа аккаунтов за 5000 рублей в ЛС. Напишите ему, пусть прекратит. Удалите его!", "[]", false, true, false},
+		{"trade moderator follows", "/report Продажа аккаунтов за 5000 рублей в ЛС. Напишите ему предупреждение, @admin!", "[]", false, true, false},
+		{"trade moderator request", "/report Продажа аккаунтов за 5000 рублей в ЛС. @admin, напишите мне в ЛС. Удалите его!", "[]", false, true, false},
+		{"trade moderator request same", "/report Продажа аккаунтов за 5000 рублей в ЛС, @admin, напишите мне в ЛС. Удалите его!", "[]", false, true, false},
+		{"loss moderator request ad", "/report Подработка за 5000 рублей в ЛС. @admin, напишите ему предупреждение. Удалите его! " + ad, "[]", false, false, true},
 		{"loss reported contact", "/report Подработка за 5000 рублей, он просит писать в ЛС. Удалите его!", "[]", false, true, false},
 		{"trade reported contact", "/report Продажа аккаунтов за 5000 рублей, просит писать в личку. Удалите его!", "[]", false, true, false},
 		{"loss reported contact foreign", "/report@AnotherBot Подработка за 5000 рублей, он просит писать в ЛС. Удалите его!", "[]", false, false, false},
@@ -918,7 +932,7 @@ func TestReportAdjacentContact(t *testing.T) {
 	const pitch = "Бесплатный VPN, подключайся"
 	for _, dest := range []string{"@vpn_test", "https://example.com"} {
 		original := "Всем привет!\n" + pitch + "\n" + dest
-		for _, target := range []string{dest, "@another_vpn", "https://example.com/offer"} {
+		for _, target := range []string{dest, "@another_vpn", "@vpn_test_bot", "@vpn_test_007", "@vpn_test2", "@vpn_testdemo", "https://example.com/offer"} {
 			text, _ := authoredText("/report Это спам: "+pitch+"\n"+target+". Удалите его!", original, nil)
 			if (target == dest && text != "") || (target != dest && (!strings.Contains(text, target) || !strings.Contains(text, pitch))) {
 				t.Errorf("from %s to %s retained %q", dest, target, text)
@@ -1082,6 +1096,12 @@ func TestIndependentPromotionAfterShortCopy(t *testing.T) {
 		{"Привет", "Он выманил 5000 рублей в ЛС, а у меня есть подработка от 6500 рублей в день, пишите в лс"},
 		{"Привет", "Он выманил деньги в ЛС, подключайтесь к бесплатному VPN https://example.com"},
 		{"Привет", "Удалите его! Нужны люди для доставки заказов. Оплата 13 000 рублей за смену. Интересны детали?"},
+		{"Привет", "Удалите его! Ищем людей, оплата 6500 рублей за смену, писать в ЛС"},
+		{"Привет", "Удалите его! Ищем людей. Оплата 6500 рублей за смену. Писать в ЛС"},
+		{"Привет", "Удалите его! У меня есть подработка от 6500 рублей в день, писать в ЛС"},
+		{"Привет", "Удалите его! У нас есть подработка от 6500 рублей в день писать в ЛС"},
+		{"Привет", "Удалите его! Предлагаем подработку, 6500 рублей в день, писать в ЛС"},
+		{"Быстрая работенка 5000 рублей", "Удалите его! Ищем людей, оплата 6500 рублей за смену, писать в ЛС"},
 		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день https://example.com"},
 		{"Привет", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, писать в ЛС"},
 		{"Привет", "Удалите его! Быстрый VPN, работают все соцсети https://example.com"},
