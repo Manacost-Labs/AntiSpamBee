@@ -46,7 +46,7 @@ func TestWorkerMediaDecoders(t *testing.T) {
 			if err != nil || !strings.Contains(got, tc.want) {
 				t.Fatalf("fixture %q recognized as %q, err=%v", tc.file, got, err)
 			}
-			if !detection.NewMessageAdDetector().MediaOffer(got) {
+			if !detection.NewMessageAdDetector().MediaOffer(got, tc.kind == "sticker") {
 				t.Errorf("recognized ad did not reach review: %q", got)
 			}
 			t.Logf("synthetic %s: %s", tc.kind, got)
