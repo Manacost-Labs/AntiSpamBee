@@ -5,7 +5,10 @@ import (
 	"strings"
 )
 
-var offerPhonePattern = regexp.MustCompile(`\+[0-9][0-9 ()-]{8,20}[0-9]`)
+var (
+	offerPhonePattern  = regexp.MustCompile(`\+[0-9][0-9 ()-]{8,20}[0-9]`)
+	paidWordPattern    = regexp.MustCompile(`(?:^| )платн`)
+)
 
 // ReviewOffer is a local triage signal, never proof for deletion or a ban.
 // Match each source independently so unrelated fields cannot form a pitch.
@@ -46,19 +49,22 @@ func reviewPitch(raw, text string) bool {
 	}
 	price := compactOfferPricePattern.MatchString(raw) || rublePrice.MatchString(raw)
 	discount := containsAny(text, "скидк", "дешевле", "недорого", "выгодно", "прайс", "по низкой цене", "лучшие цены", "остались места")
-	trade := containsOfferToken(text,
-		"продам", "продаю", "продаем", "продажа", "распродажа",
-		"куплю", "скупаю", "скупка", "выкуплю", "выкупаю",
+	sellTrade := containsOfferToken(text,
+		"продам", "продаю", "продаем", "продажа",
 		"купи", "купите", "покупай", "покупайте",
 		"пополню", "пополняю", "пополнение", "оформлю", "оформляю", "оформление",
+	)
+	trade := sellTrade || containsOfferToken(text,
+		"распродажа", "куплю", "скупаю", "скупка", "выкуплю", "выкупаю",
 	)
 	sellerCue := trade || click || containsOfferToken(text,
 		"сделаю", "оказываю", "предлагаю", "предлагаем", "выполню", "заказывайте", "прокачаю", "прокачаем", "забущу", "откалибрую", "настрою", "смонтирую", "доставлю", "доставим", "отремонтирую",
 	) || containsAny(text, "ссылка в профиле", "ссылка в био", "прайс")
 	buyerExperience := !sellerCue && containsOfferToken(text,
 		"купил", "купила", "купили", "оплатил", "оплатила", "оплатили",
-		"заказал", "заказала", "заказали", "потратил", "потратила", "заплатил", "заплатила",
-		"покупал", "покупала", "обошелся", "обошлась", "обошлось",
+		"заказал", "заказала", "заказали", "оформил", "оформила", "оформили",
+		"потратил", "потратила", "потратили", "заплатил", "заплатила", "заплатили",
+		"покупал", "покупала", "покупали", "обошелся", "обошлась", "обошлось",
 	)
 	if buyerExperience {
 		return false
@@ -71,7 +77,7 @@ func reviewPitch(raw, text string) bool {
 		"ключи steam", "ключ steam", "гифт карт", "подарочн", "telegram premium", "телеграм премиум",
 		"spotify", "netflix", "youtube premium", "discord nitro", "game pass", "ps plus", "chatgpt plus", "gpt plus",
 	) || containsOfferToken(text, "руны", "рун", "голду", "алмазы", "кристаллы", "донат", "premium", "премиум", "nitro")
-	if trade && digitalGood && (contact || price || discount) {
+	if digitalGood && (sellTrade && (contact || price || discount) || trade && contact) {
 		return true
 	}
 	subscriptionBrand := containsAny(text,
@@ -91,7 +97,7 @@ func reviewPitch(raw, text string) bool {
 		"калибровк", "откалибрую", "подниму рейтинг", "апну рейтинг", "апну легенду",
 		"обучение игре", "тренировки по", "фарм голды", "фарм золота",
 	) || containsOfferToken(text, "буст", "буста", "бустом", "бустинг", "бустер", "забущу")
-	explicitPaid := containsAny(text, "платн", "недорого", "прайс", "гарантия результата", "по предоплате")
+	explicitPaid := paidWordPattern.MatchString(text) || containsAny(text, "недорого", "прайс", "гарантия результата", "по предоплате")
 	if gamingService && (explicitPaid || price || (contact && discount)) {
 		return true
 	}
@@ -103,7 +109,7 @@ func reviewPitch(raw, text string) bool {
 		"услуги", "услуга", "репетитор", "монтаж", "смонтирую",
 		"настройка", "настрою", "дизайн", "верстка", "клининг", "перевозки", "грузчики",
 	) || containsAny(text, "на заказ", "под ключ", "консультаци")
-	return (gamingService || generalService) && (price || discount || explicitPaid)
+	return generalService && (price || discount || explicitPaid)
 }
 
 // MediaInvitation warrants review only when an attachment failed to decode.

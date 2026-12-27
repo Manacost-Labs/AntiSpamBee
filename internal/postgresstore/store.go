@@ -285,21 +285,22 @@ func (s *Store) ObserveMessage(
 	var stats detection.BehaviorStats
 	if err := s.pool.QueryRow(ctx, `
 		SELECT
-			count(*) FILTER (
-				WHERE user_id = $3
-					AND content_fingerprint = $4
-					AND observed_at >= now() - interval '10 minutes'
-			),
-			count(DISTINCT user_id) FILTER (
-				WHERE content_fingerprint = $4
-					AND observed_at >= now() - interval '10 minutes'
-			),
-			count(*) FILTER (
-				WHERE user_id = $3 AND observed_at >= now() - interval '10 seconds'
-			)
-		FROM message_activity
-		WHERE tenant_id = $1 AND chat_id = $2
-			AND observed_at >= now() - interval '10 minutes'
+			(SELECT count(*)
+			 FROM message_activity
+			 WHERE tenant_id = $1 AND chat_id = $2
+				AND content_fingerprint = $4
+				AND user_id = $3
+				AND observed_at >= now() - interval '10 minutes'),
+			(SELECT count(DISTINCT user_id)
+			 FROM message_activity
+			 WHERE tenant_id = $1 AND chat_id = $2
+				AND content_fingerprint = $4
+				AND observed_at >= now() - interval '10 minutes'),
+			(SELECT count(*)
+			 FROM message_activity
+			 WHERE tenant_id = $1 AND chat_id = $2
+				AND user_id = $3
+				AND observed_at >= now() - interval '10 seconds')
 	`, event.TenantID, target.ChatID, target.UserID, fingerprint).Scan(
 		&stats.DuplicateCount,
 		&stats.CrossAuthorDuplicates,

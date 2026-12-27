@@ -14,7 +14,7 @@ const (
 	ReasonBehaviorStoreFailed      = "BEHAVIOR_STORE_FAILED"
 )
 
-var deckCodePattern = regexp.MustCompile(`\bAAE[A-Za-z0-9+/=]{20,}\b`)
+var deckCodePattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/=])AAE[A-Za-z0-9+/=]{20,}`)
 
 // BehaviorStats is a bounded activity snapshot computed by durable storage.
 type BehaviorStats struct {

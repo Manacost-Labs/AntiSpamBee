@@ -473,6 +473,35 @@ func TestFailedReviewRecoveryAndModeratorReassignment(t *testing.T) {
 		t.Fatalf("modA should no longer see review: found=%v err=%v", found, err)
 	}
 
+	// If modB's forwarded card fails, OperationsStatus must still report it even though modA had SENT,
+	// and modB must get their own MaxAutomaticReviewDeliveries budget before alerts stop.
+	for attempt := 0; attempt < MaxAutomaticReviewDeliveries; attempt++ {
+		if _, err := pool.Exec(ctx, `UPDATE moderation_command_reply_outbox
+			SET status='FAILED', last_error='502 bad gateway', payload='{}'::jsonb
+			WHERE event_id=$1 AND recipient_chat_id=$2 AND status='PENDING'`, event.EventID, modB); err != nil {
+			t.Fatal(err)
+		}
+		status, err = store.OperationsStatus(ctx, group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFailed := 1
+		if attempt == MaxAutomaticReviewDeliveries-1 {
+			wantFailed = 0
+		}
+		if status.FailedReviews != wantFailed {
+			t.Fatalf("modB attempt %d: FailedReviews=%d want=%d", attempt+1, status.FailedReviews, wantFailed)
+		}
+		requeued, err := store.RecoverFailedReviewsForChat(ctx, group, modB, MaxAutomaticReviewDeliveries)
+		if err != nil || requeued != wantFailed {
+			t.Fatalf("modB attempt %d: requeued=%d want=%d err=%v", attempt+1, requeued, wantFailed, err)
+		}
+	}
+	// Explicit moderator-initiated recovery (/start or /status) still recovers after automatic budget is exhausted.
+	if requeued, err := store.RecoverPendingReviewsForChat(ctx, event.TenantID, group, modB); err != nil || requeued != 1 {
+		t.Fatalf("manual recovery for modB: requeued=%d err=%v", requeued, err)
+	}
+
 	// Clean up outbox rows left for this test event.
 	if _, err := pool.Exec(ctx, `DELETE FROM moderation_command_reply_outbox WHERE event_id=$1`, event.EventID); err != nil {
 		t.Fatal(err)

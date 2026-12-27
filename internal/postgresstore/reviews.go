@@ -24,14 +24,14 @@ func enqueueReview(ctx context.Context, tx pgx.Tx, event events.TelegramUpdate, 
 			JOIN moderation_events me ON me.event_id = e.event_id
 			JOIN moderation_event_features f ON f.event_id = e.event_id
 			WHERE e.tenant_id = $1 AND e.chat_id = $2 AND e.message_id = $3
-			  AND me.telegram_update_id > $4 AND f.update_kind LIKE 'edited_%'
+			  AND me.bot_id = $4 AND me.telegram_update_id > $5 AND f.update_kind LIKE 'edited_%'
 		) OR EXISTS (
 			SELECT 1 FROM message_activity a
 			JOIN moderation_events me ON me.event_id = a.event_id
 			JOIN moderation_event_features f ON f.event_id = a.event_id
 			WHERE a.tenant_id = $1 AND a.chat_id = $2 AND a.message_id = $3
-			  AND me.telegram_update_id > $4 AND f.update_kind LIKE 'edited_%'
-		)`, event.TenantID, evidence.Target.ChatID, evidence.Target.MessageID, event.UpdateID).Scan(&superseded); err != nil {
+			  AND me.bot_id = $4 AND me.telegram_update_id > $5 AND f.update_kind LIKE 'edited_%'
+		)`, event.TenantID, evidence.Target.ChatID, evidence.Target.MessageID, event.BotID, event.UpdateID).Scan(&superseded); err != nil {
 		return fmt.Errorf("check newer message edit: %w", err)
 	}
 	if superseded {
@@ -92,8 +92,9 @@ func supersedePendingReviews(ctx context.Context, tx pgx.Tx, event events.Telegr
 		  AND e.tenant_id = $1 AND e.chat_id = $2 AND e.message_id = $3
 		  AND r.verdict IS NULL
 		  AND e.event_id <> $4
-		  AND me.telegram_update_id < $5`,
-		event.TenantID, target.ChatID, target.MessageID, event.EventID, event.UpdateID); err != nil {
+		  AND me.bot_id = $5
+		  AND me.telegram_update_id < $6`,
+		event.TenantID, target.ChatID, target.MessageID, event.EventID, event.BotID, event.UpdateID); err != nil {
 		return fmt.Errorf("supersede stale moderation reviews: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE moderation_command_reply_outbox o
@@ -148,15 +149,20 @@ func requeuePendingReviewsForChat(
 		        AND o.recipient_chat_id = $3
 		        AND o.status IN ('PENDING', 'CLAIMED', 'RETRYABLE', 'SENT')
 		  )`
+	args := []any{tenantID, chatID, moderatorChatID, detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable}
 	if maxDeliveries > 0 {
 		query += ` AND EXISTS (
 		      SELECT 1 FROM moderation_command_reply_outbox o
-		      WHERE o.event_id = r.event_id AND o.status = 'FAILED'
-		  )`
+		      WHERE o.event_id = r.event_id AND o.recipient_chat_id = $3 AND o.status = 'FAILED'
+		  )
+		  AND (
+		      SELECT count(*) FROM moderation_command_reply_outbox o
+		      WHERE o.event_id = r.event_id AND o.recipient_chat_id = $3
+		  ) < $6`
+		args = append(args, maxDeliveries)
 	}
 	query += ` ORDER BY e.created_at DESC LIMIT 25`
-	rows, err := db.Query(ctx, query, tenantID, chatID, moderatorChatID,
-		detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable)
+	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return 0, fmt.Errorf("list pending review cards for recovery: %w", err)
 	}
@@ -172,9 +178,6 @@ func requeuePendingReviewsForChat(
 		if err := rows.Scan(&item.eventID, &item.snapshot, &item.reason, &item.maxOrdinal); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("scan pending review card for recovery: %w", err)
-		}
-		if maxDeliveries > 0 && item.maxOrdinal+1 >= maxDeliveries {
-			continue
 		}
 		items = append(items, item)
 	}
@@ -208,7 +211,11 @@ func requeuePendingReviewsForChat(
 		}
 		tag, err := db.Exec(ctx, `INSERT INTO moderation_command_reply_outbox(event_id,tenant_id,ordinal,recipient_chat_id,payload)
 			SELECT $1,$2,$3,$4,$5
-			WHERE NOT EXISTS (
+			WHERE EXISTS (
+				SELECT 1 FROM moderation_reviews r
+				WHERE r.event_id = $1 AND r.verdict IS NULL
+			)
+			  AND NOT EXISTS (
 				SELECT 1 FROM moderation_command_reply_outbox o
 				WHERE o.event_id = $1 AND o.recipient_chat_id = $4
 				  AND o.status IN ('PENDING', 'CLAIMED', 'RETRYABLE', 'SENT')
@@ -223,6 +230,25 @@ func requeuePendingReviewsForChat(
 		}
 	}
 	return queued, nil
+}
+
+// RecoverPendingReviewsForChat re-enqueues undelivered pending review cards for
+// a specific bound community after live administrator verification.
+func (s *Store) RecoverPendingReviewsForChat(ctx context.Context, tenantID string, chatID, moderatorChatID int64) (int, error) {
+	if tenantID == "" || chatID == 0 || moderatorChatID <= 0 {
+		return 0, nil
+	}
+	var bound bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM community_policies
+		WHERE tenant_id = $1 AND chat_id = $2 AND moderator_chat_id = $3
+	)`, tenantID, chatID, moderatorChatID).Scan(&bound); err != nil {
+		return 0, fmt.Errorf("verify moderator binding for review recovery: %w", err)
+	}
+	if !bound {
+		return 0, nil
+	}
+	return requeuePendingReviewsForChat(ctx, s.pool, tenantID, chatID, moderatorChatID, 0)
 }
 
 // RecoverFailedReviewsForChat re-enqueues undelivered review cards for a group

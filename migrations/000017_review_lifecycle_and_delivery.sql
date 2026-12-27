@@ -17,12 +17,21 @@ ALTER TABLE moderation_command_reply_outbox ADD COLUMN recipient_chat_id BIGINT 
 UPDATE moderation_command_reply_outbox
 SET recipient_chat_id = (payload->>'chat_id')::bigint
 WHERE payload ? 'chat_id' AND (payload->>'chat_id') ~ '^-?[0-9]+$';
+UPDATE moderation_command_reply_outbox o
+SET recipient_chat_id = (e.snapshot->'Policy'->>'ModeratorChatID')::bigint
+FROM moderation_reviews r
+JOIN moderation_evidence e ON e.event_id = r.event_id
+WHERE o.event_id = r.event_id
+  AND o.recipient_chat_id = 0
+  AND (e.snapshot->'Policy'->>'ModeratorChatID') ~ '^[1-9][0-9]*$';
 
 CREATE INDEX moderation_evidence_message_idx ON moderation_evidence(tenant_id, chat_id, message_id);
+CREATE INDEX message_activity_message_idx ON message_activity(tenant_id, chat_id, message_id);
 CREATE INDEX moderation_command_reply_event_status_idx ON moderation_command_reply_outbox(event_id, status);
 
 -- +goose Down
 DROP INDEX IF EXISTS moderation_command_reply_event_status_idx;
+DROP INDEX IF EXISTS message_activity_message_idx;
 DROP INDEX IF EXISTS moderation_evidence_message_idx;
 ALTER TABLE moderation_command_reply_outbox DROP COLUMN recipient_chat_id;
 UPDATE moderation_command_reply_outbox SET status = 'FAILED' WHERE status = 'CANCELLED';

@@ -128,7 +128,7 @@ func (group *operationsGroup) report(poll context.Context, slow, unavailable boo
 				group.seenModelRetries = modelRetries
 			}
 			if alert.kind == "review_delivery" {
-				if _, recoverErr := store.RecoverFailedReviewsForChat(poll, chatID, stats.ModeratorID, 3); recoverErr != nil {
+				if _, recoverErr := store.RecoverFailedReviewsForChat(poll, chatID, stats.ModeratorID, postgresstore.MaxAutomaticReviewDeliveries); recoverErr != nil {
 					slog.Warn("cannot recover failed moderation review cards", "error", recoverErr)
 				}
 			}

@@ -25,7 +25,7 @@ type commandStore interface {
 }
 
 type reviewRecoveryStore interface {
-	RecoverFailedReviewsForModerator(context.Context, string, int64) (int, error)
+	RecoverPendingReviewsForChat(context.Context, string, int64, int64) (int, error)
 }
 
 type commandTelegram interface {
@@ -89,7 +89,7 @@ func (r *CommandRouter) Process(ctx context.Context, event events.TelegramUpdate
 			return err
 		}
 		if command.ChatType == "private" && command.SenderID > 0 {
-			r.recoverModeratorReviews(ctx, event.TenantID, command.SenderID)
+			r.recoverModeratorReviews(ctx, event.TenantID, command.SenderID, nil)
 		}
 		return r.telegram.SendMessageWithURLButton(
 			ctx, command.ChatID, commandHelp(), "➕ Добавить в группу", r.addToGroupURL,
@@ -222,7 +222,7 @@ func (r *CommandRouter) handlePersonalStatus(ctx context.Context, event events.T
 	if err := r.recordCommand(ctx, event, nil); err != nil {
 		return err
 	}
-	r.recoverModeratorReviews(ctx, event.TenantID, command.SenderID)
+	r.recoverModeratorReviews(ctx, event.TenantID, command.SenderID, policies)
 	if len(policies) == 0 {
 		return r.telegram.SendMessage(ctx, command.ChatID, "У вас пока нет подключённых групп. Добавьте бота в группу как администратор.")
 	}
@@ -240,13 +240,27 @@ func (r *CommandRouter) handlePersonalStatus(ctx context.Context, event events.T
 	return r.telegram.SendMessage(ctx, command.ChatID, strings.Join(lines, "\n"))
 }
 
-func (r *CommandRouter) recoverModeratorReviews(ctx context.Context, tenantID string, moderatorID int64) {
+func (r *CommandRouter) recoverModeratorReviews(ctx context.Context, tenantID string, moderatorID int64, policies []CommunityPolicy) {
 	recovery, ok := r.store.(reviewRecoveryStore)
 	if !ok || tenantID == "" || moderatorID <= 0 {
 		return
 	}
-	if _, err := recovery.RecoverFailedReviewsForModerator(ctx, tenantID, moderatorID); err != nil {
-		slog.Warn("recover failed review cards for moderator", "error", err)
+	if policies == nil {
+		var err error
+		policies, err = r.store.ListCommunityPoliciesForModerator(ctx, tenantID, moderatorID)
+		if err != nil {
+			slog.Warn("list moderator chats for review recovery", "error", err)
+			return
+		}
+	}
+	for _, policy := range policies {
+		status, err := r.telegram.GetChatMemberStatus(ctx, policy.ChatID, moderatorID)
+		if err != nil || (status != "administrator" && status != "creator") {
+			continue
+		}
+		if _, err := recovery.RecoverPendingReviewsForChat(ctx, tenantID, policy.ChatID, moderatorID); err != nil {
+			slog.Warn("recover failed review cards for moderator", "error", err)
+		}
 	}
 }
 

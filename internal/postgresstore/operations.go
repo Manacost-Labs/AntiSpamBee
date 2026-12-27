@@ -8,6 +8,8 @@ import (
 	"antispambee/internal/moderation"
 )
 
+const MaxAutomaticReviewDeliveries = 3
+
 type OperationsStatus struct {
 	ModeratorID     int64
 	FailedActions   int
@@ -30,15 +32,22 @@ func (s *Store) OperationsStatus(ctx context.Context, chatID int64) (OperationsS
 			FROM moderation_reviews r
 			JOIN moderation_evidence e ON e.event_id = r.event_id
 			JOIN moderation_decisions d ON d.event_id = r.event_id
-			JOIN moderation_command_reply_outbox o ON o.event_id = r.event_id
+			JOIN community_policies p ON p.tenant_id = e.tenant_id AND p.chat_id = e.chat_id AND p.moderator_chat_id > 0
+			JOIN moderation_command_reply_outbox o ON o.event_id = r.event_id AND o.recipient_chat_id = p.moderator_chat_id
 			WHERE e.chat_id = $1 AND e.expires_at > now() AND r.verdict IS NULL
 			  AND d.authorization_reason NOT IN ($2, $3)
 			  AND o.status = 'FAILED' AND o.updated_at >= now() - interval '24 hours'
 			  AND NOT EXISTS (
 				SELECT 1 FROM moderation_command_reply_outbox o2
 				WHERE o2.event_id = r.event_id
+				  AND o2.recipient_chat_id = p.moderator_chat_id
 				  AND o2.status IN ('PENDING', 'CLAIMED', 'RETRYABLE', 'SENT')
-			  ))`, chatID, detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable).
+			  )
+			  AND (
+				SELECT count(*) FROM moderation_command_reply_outbox o3
+				WHERE o3.event_id = r.event_id
+				  AND o3.recipient_chat_id = p.moderator_chat_id
+			  ) < $4)`, chatID, detection.ReasonOpenRouterFailed, moderation.ReasonMediaAnalysisUnavailable, MaxAutomaticReviewDeliveries).
 		Scan(&status.ModeratorID, &status.FailedActions, &status.RetryingActions, &status.ModelErrors, &status.FailedReviews)
 	return status, err
 }
