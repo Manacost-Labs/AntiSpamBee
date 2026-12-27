@@ -285,14 +285,25 @@ var vpnPlanDetail = regexp.MustCompile(`(?i)^(?:без (?:рекламы|лим�
 	`(?:(?:первые|на|всего|за|от|бесплатно|пробный период|в) )?(?:(?:\d+ )?` + vpnPeriod + `(?: бесплатно)?|` +
 	`\d+(?:[.,]\d+)? *(?:[₽$€]|р|руб(?:лей|ля)?|rub)\.?(?:(?: */ *| (?:в|за) )(?:\d+ )?` + vpnPeriod + `)?))$`)
 
-var activationTarget = regexp.MustCompile(`(?i)^(?:(?:здесь|сейчас|по ссылке|по ссылке ниже|через бота|к нему|в боте|по адресу)\s+)*(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
+// Parse the destination before folding punctuation. A label and its
+// address may be joined by a colon, an arrow or a line break. Preserve
+// the original address and reject invitations with a different object.
+var activationTarget = regexp.MustCompile(`(?i)(?:https?://\S+|t\.me/\S+|@[a-z][a-z0-9_]{3,31}|в (?:лс|личку|профиле|био))$`)
+var activationLabel = regexp.MustCompile(`^(?:(?:здесь|сейчас|по ссылке(?: ниже)?|через бота|к нему|в боте|по адресу|ниже)(?: |$))*$`)
 
-func directedActivation(value string) bool {
-	fields := strings.Fields(TrimOfferDecoration(value))
-	if len(fields) < 2 || !vpnInvitation(normalize(fields[0])) {
+func activationInstruction(value string) bool {
+	instruction := TrimOfferDecoration(value)
+	if strings.HasPrefix(instruction, ">") {
 		return false
 	}
-	return activationTarget.MatchString(TrimOfferDecoration(strings.TrimLeft(strings.Join(fields[1:], " "), " :—–-")))
+	verb, label, _ := strings.Cut(normalize(instruction), " ")
+	return vpnInvitation(verb) && activationLabel.MatchString(label)
+}
+
+func directedActivation(value string) bool {
+	s := strings.Join(strings.Fields(value), " ")
+	target := activationTarget.FindStringIndex(s)
+	return target != nil && activationInstruction(s[:target[0]])
 }
 
 // A product heading, price and directed activation may be on adjacent
@@ -329,7 +340,7 @@ func vpnInvitationSentences(raw string) (invitation, paidActivation bool) {
 			}
 			// A bare verb may introduce an address on the next line.
 			// Consume at most one more clause, and only a destination.
-			if pending == "" && vpnInvitation(normalize(clause)) {
+			if pending == "" && activationInstruction(clause) {
 				pending = clause + " "
 				continue
 			}
@@ -374,7 +385,8 @@ func ContinuesVPNPitch(value string) bool {
 		return true
 	}
 	// The product may be omitted in a bare "подключись <address>".
-	return directedActivation(value)
+	// In a report the destination can occupy the following line.
+	return directedActivation(value) || activationInstruction(value)
 }
 
 func explicitVPNPitch(text string) bool {

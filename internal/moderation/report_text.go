@@ -919,7 +919,25 @@ var jobRate = regexp.MustCompile(`(?i)^(?:(?:платим|плачу|выпла�
 var jobContact = regexp.MustCompile(`(?i)^(?:(?:на)?пиши(?:те)?|(?:на)?писать|` + contactInvitation +
 	`) (?:к нам |ко мне |мне |нам )?(?:` + inbox + `|` + salesHandle + `)(?:$|[, ]+)`)
 
+// A service named as a duty or qualification describes the position.
+// Do not use the shared service noun to infer a new seller. An explicit
+// sale, invitation or separate contact is still screened on its own.
+var dutyLabel = regexp.MustCompile(`(?i)^(?:(?:ваш[аи]|тво[ия]|основные|должностные|рабочие|наши|необходимые) )?(?:` +
+	`обязанност[ьи]|задач[аи]|требовани[ея]|навыки|функции|опыт|умение|знание|` +
+	`(?:что )?(?:нужно|надо|необходимо|предстоит|прид[её]тся|нужно будет) (?:делать|уметь|знать)|` +
+	`(?:нужен|требуется|необходим|желателен|приветствуется) (?:опыт|навык)|` +
+	`(?:от вас|от тебя) (?:нужно|требуется|требуются)|в (?:обязанности|задачи) вход[ия]т|работа (?:заключается в|[-–—:])` +
+	`)(?:$|[^\pL])`)
+
+func vacancyDuty(s string) bool {
+	return dutyLabel.MatchString(s) && !sellerVoice.MatchString(s) && !reportContact.MatchString(s) &&
+		!strings.Contains(s, "@") && !messageURLPattern.MatchString(s)
+}
+
 func jobDetail(s string) bool {
+	if vacancyDuty(s) {
+		return true
+	}
 	if detection.HasServiceSubject(s) || ownTrade.MatchString(s) || saleLabel.MatchString(s) || reportAccount.MatchString(s) || reportVPN.MatchString(s) {
 		return false
 	}
@@ -974,6 +992,9 @@ func possibleQualification(sentence string) bool {
 // none of its sentences would trigger a detector in isolation.
 func resumesVacancy(gap, next string) bool {
 	s := detection.TrimOfferDecoration(reportSource(next))
+	if vacancyDuty(s) {
+		return true
+	}
 	if attributedPrefix(next) != 0 || !(hiringVoice.MatchString(s) || reportJob.MatchString(s) ||
 		jobCondition.MatchString(s) || jobRate.MatchString(s)) {
 		return false
@@ -1156,8 +1177,17 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 		if len(contacts) > 0 && contacts[0][2] < end[0] {
 			continue
 		}
-		if (text[end[0]] == '\n' || text[end[0]] == '\r') && introducesNextLine(text[start:end[1]], u[offset:]) {
-			continue
+		if text[end[0]] == '\n' || text[end[0]] == '\r' {
+			line := text[start:end[1]]
+			if introducesNextLine(line, u[offset:]) {
+				continue
+			}
+			// A heading such as "Обязанности:" also governs its value
+			// on the next line. Do not join later, independent services.
+			if passage.jobDetails && strings.HasSuffix(strings.TrimSpace(line), ":") &&
+				!strings.ContainsAny(text[start:end[0]], "\r\n") && vacancyDuty(detection.TrimOfferDecoration(reportSource(line))) {
+				continue
+			}
 		}
 		emit(end[1])
 	}
