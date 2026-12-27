@@ -58,6 +58,17 @@ var (
 	reportLabel  = regexp.MustCompile(`(?i)^[\s.!?…:—–,-]*(?:` + complaintWords + `)?[\s.!?…:—–,-]*$`)
 )
 
+// Telegram may present an emoji immediately after the URL. Compare
+// both ends of a quotation without trailing decoration. Keep punctuation
+// in paths, fragments, and referral codes intact.
+func reportAddress(s string) string {
+	return strings.TrimRightFunc(s, func(r rune) bool {
+		return unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) ||
+			unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) ||
+			strings.ContainsRune(".,;:!?)]}…«»“”", r)
+	})
+}
+
 // Scheme and host are case insensitive. Paths and referral codes are not.
 func sameDestinations(a, b []string) bool {
 	return slices.EqualFunc(a, b, func(x, y string) bool {
@@ -71,6 +82,7 @@ func sameDestinations(a, b []string) bool {
 			}
 			return len(s)
 		}
+		x, y = reportAddress(x), reportAddress(y)
 		i, j := suffix(x), suffix(y)
 		return strings.EqualFold(x[:i], y[:j]) && x[i:] == y[j:]
 	})
@@ -123,6 +135,9 @@ func reportCopyText(value string) (string, []int) {
 	b.Grow(len(value))
 	offsets := make([]int, 0, len(value)+1)
 	urls := messageURLPattern.FindAllStringIndex(value, -1)
+	for _, span := range urls {
+		span[1] = span[0] + len(reportAddress(value[span[0]:span[1]]))
+	}
 	afterDigit, skip := false, 0
 	for i, r := range value {
 		if i < skip {
@@ -161,11 +176,14 @@ func reportCopyText(value string) (string, []int) {
 	return b.String(), append(offsets, len(value))
 }
 
+type prefixSpan struct{ start, end int }
+
 // A copy can be surrounded by free-form comments. Match the intact
 // source before applying entity offsets. Neither a fragment of a word
 // nor the beginning of a longer offer is a complete copied message.
-// Return true for a product prefix shared with an ambiguous new offer.
-func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) bool {
+// Return the UTF-16 ranges of ambiguous product prefixes. A prefix
+// that is later masked as evidence must not weaken a separate offer.
+func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) []prefixSpan {
 	text := u.Visible()
 	copySource := func(s string) string {
 		folded, _ := reportCopyText(s)
@@ -173,12 +191,12 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 	}
 	original := copySource(raw)
 	if original == "" {
-		return false
+		return nil
 	}
 	view, offsets := reportCopyText(text)
 	if len(added) == 0 && strings.EqualFold(reportSource(view), original) && sameDestinations(extractURLs(text), extractURLs(original)) {
 		clear(u)
-		return false
+		return nil
 	}
 	// Match the entire post first, then any intact sentence. A report
 	// may omit a greeting or signature, or add a request after a comma.
@@ -227,9 +245,10 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 	add(previous)
 	pattern, err := regexp.Compile(`(?i)` + strings.Join(alternatives, "|"))
 	if err != nil {
-		return false
+		return nil
 	}
-	var sharedPrefix, copied bool
+	var shared []prefixSpan
+	var copied bool
 	keepUntil := 0
 	for _, match := range pattern.FindAllStringIndex(view, -1) {
 		lo, hi := offsets[match[0]], offsets[match[1]]
@@ -287,11 +306,13 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 			}
 		}
 		if len(urls) == 0 && detection.IsVPNHeading(fragment) {
-			if n := wrappedInvitationLen(raw, after, start+length, added); n > 0 {
+			if n := wrappedInvitationLen(raw, fragment, after, start+length, added); n > 0 {
 				// A price or trial line in this new pitch can also
 				// match a separate sentence in the original message.
 				keepUntil = hi + n
-				sharedPrefix = len(extractURLs(after[:n])) == 0
+				if len(extractURLs(after[:n])) == 0 {
+					shared = append(shared, prefixSpan{start, start + length})
+				}
 				continue
 			}
 		}
@@ -299,7 +320,9 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 			(!fullSource && (wordCount == 1 || reportLabel.MatchString(before)) && continuesOffer(after)) {
 			// A new destination on a direct invitation is independent.
 			// A mention alone could address either the seller or a moderator.
-			sharedPrefix = len(extractURLs(after)) == 0
+			if len(extractURLs(after)) == 0 {
+				shared = append(shared, prefixSpan{start, start + length})
+			}
 			continue
 		}
 		u.Remove(start, length)
@@ -312,7 +335,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 	if copied {
 		maskCopiedPassages(u, text)
 	}
-	return sharedPrefix
+	return shared
 }
 
 // Distinguish a copied message from a product prefix in an invitation.
@@ -336,11 +359,18 @@ var (
 // Keep the source span until the adjacent activation has been checked.
 // A matching product heading is not a copy of a new destination. Stop
 // at the first unrelated clause and never borrow a later evidence link.
-func wrappedInvitationLen(original, after string, offset int, added []messageEntity) int {
-	rest := strings.TrimLeft(after, " ,:;–—-!.…\t\r\n")
-	if !strings.ContainsAny(after[:len(after)-len(rest)], "\r\n") {
+func wrappedInvitationLen(original, fragment, after string, offset int, added []messageEntity) int {
+	// A brand or plan can extend the copied title on its own line.
+	// Authorize only a contiguous heading, never a support question
+	// or a comment followed by unrelated text.
+	end := strings.IndexAny(after, "\r\n")
+	if end < 0 || sentenceEnd.MatchString(strings.TrimRight(after[:end], " .!…\t")) {
 		return 0
 	}
+	if !detection.IsVPNHeading(fragment + after[:end]) {
+		return 0
+	}
+	rest := strings.TrimLeftFunc(after[end:], unicode.IsSpace)
 	pending := false
 	for rest != "" {
 		line, next := nextReportTerm(rest)
@@ -361,7 +391,7 @@ func wrappedInvitationLen(original, after string, offset int, added []messageEnt
 		if len(added) > 0 && overlapsLink(added, offset+unitsLen(after[:len(after)-len(rest)]), offset+unitsLen(after[:n])) {
 			return n
 		}
-		if urls := extractURLs(line); len(urls) > 0 {
+		if urls := extractURLs(rest[:len(rest)-len(next)]); len(urls) > 0 {
 			if !postReference.MatchString(line) && !slices.ContainsFunc(extractURLs(original), func(old string) bool {
 				return sameDestinations([]string{old}, urls)
 			}) {
@@ -442,7 +472,7 @@ func continuesOffer(after string) bool {
 	return salesSuffix.MatchString(strings.TrimRight(after, " .!?…"))
 }
 
-func maskReportEvidence(u telegramapi.TextMask, original string, added []messageEntity) bool {
+func maskReportEvidence(u telegramapi.TextMask, original string, added []messageEntity) []prefixSpan {
 	sharedPrefix := maskReportCopy(u, original, added)
 	text := u.Visible()
 	if label := reportPrefix.FindString(text); label != "" {
@@ -488,10 +518,10 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 
 	u := telegramapi.NewTextMask(text)
 	original := strings.TrimSpace(source.Text + " " + source.Caption)
-	var sharedPrefix bool
+	var prefixes []prefixSpan
 	if report {
 		u.Remove(0, commandEnd)
-		sharedPrefix = maskReportEvidence(u, original, source.newLinks(entities))
+		prefixes = maskReportEvidence(u, original, source.newLinks(entities))
 	}
 	remaining, links := u.Unquoted(commandEnd, entities)
 	if len(requests) > 0 && remaining != "" && maskCitedOffers(u, text, requests) {
@@ -502,6 +532,20 @@ func authoredContent(text string, source reportOrigin, entities []messageEntity)
 			return remaining, []messageEntity{{Type: "blockquote"}}, false
 		}
 	}
+	// A reporter can introduce a quotation without asking for removal.
+	// Attribute that passage before deciding whether a shared product
+	// prefix still belongs to the text being screened.
+	if len(prefixes) > 0 && remaining != "" {
+		if at, _ := detection.OfferAttribution(remaining); at >= 0 {
+			visitReportClauses(u, u.Visible(), func(sentence string, offset, prefix int) {
+				u.Remove(offset, unitsLen(sentence[:prefix]))
+			})
+			remaining, links = u.Remaining(links)
+		}
+	}
+	sharedPrefix := slices.ContainsFunc(prefixes, func(span prefixSpan) bool {
+		return !slices.Contains(u[span.start:span.end], 0)
+	})
 	if report && remaining != "" && !sharedPrefix {
 		// Remove evidence and moderator-directed comments with their links
 		// before any price, handle or destination can count toward a sale.
@@ -1264,6 +1308,7 @@ func introducesJob(tail string) bool {
 }
 
 func (p *reportedPassage) prefix(sentence string) int {
+	wasJob := p.jobDetails
 	prefix := attributedPrefix(sentence)
 	if prefix == 0 && p.lead != (reportTopics{}) && !newSpeaker.MatchString(sentence) &&
 		!sellerVoice.MatchString(sentence) && !saleLabel.MatchString(sentence) &&
@@ -1311,7 +1356,10 @@ func (p *reportedPassage) prefix(sentence string) int {
 	// UTF-16 offsets when only some list items belong to the citation.
 	if p.jobDetails {
 		s := detection.TrimOfferDecoration(reportSource(sentence))
-		if beginsDutySection(sentence) {
+		// An initial vacancy line can introduce an unmarked list of
+		// responsibilities. The same independent-offer check applies
+		// whether or not a duties label is present.
+		if (!wasJob && strings.ContainsAny(sentence, "\r\n")) || beginsDutySection(sentence) {
 			p.duties = true
 			p.markedDuties = false
 		} else {
@@ -1366,6 +1414,11 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 		sentence := text[start:end]
 		// A bullet can start an independent offer. Keep the entire
 		// heading and its original link offsets with the invitation.
+		// An attributed job can start listing tasks without an explicit
+		// heading. Check even the first item for an independent sale.
+		if passage.jobDetails && markedDuty(sentence) {
+			passage.duties = true
+		}
 		if passage.duties && startsDutyOffer(sentence, text[end:]) {
 			passage = reportedPassage{}
 		}
@@ -1415,7 +1468,7 @@ func visitReportSentences(u telegramapi.TextMask, text string, visit func(senten
 			continue
 		}
 		// In a numbered list the dot belongs to the item marker.
-		if passage.duties && text[end[0]] == '.' && detection.TrimOfferDecoration(text[start:end[1]]) == "" {
+		if passage.jobDetails && text[end[0]] == '.' && detection.TrimOfferDecoration(text[start:end[1]]) == "" {
 			continue
 		}
 		emit(end[1])

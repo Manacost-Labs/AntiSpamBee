@@ -2179,6 +2179,9 @@ func TestProductsInDutyLists(t *testing.T) {
 
 func TestInlineDutySections(t *testing.T) {
 	for _, header := range []string{
+		"Ищем сотрудников:",
+		"Ищем сотрудников.",
+		"Ищем сотрудников",
 		"Ищем сотрудников, обязанности:",
 		"Ищем сотрудников — ваши задачи:",
 		"Ищем сотрудников, требования: работа с клиентами",
@@ -2252,4 +2255,76 @@ func TestWrappedVPNContactBoundaries(t *testing.T) {
 	checkReplyOwnership(t, header, "/report "+call+url, false, true, "")
 	checkReplyOwnership(t, header, "/report Мне прислали:\n"+call+url+". Удалите его!", true, false, "")
 	checkReplyOwnership(t, header, "/report "+call+"@vpn_bot", false, false, call+"@vpn_bot")
+}
+
+func TestDecoratedReportContact(t *testing.T) {
+	const title = "Бесплатный VPN\nПодключись "
+	const url = "https://t.me/proxy_bot"
+	const prefix = "/report Это спам: "
+	for _, suffix := range []string{"✅", "⚡️", "💻", "🧑‍💻", "", " ✅"} {
+		original := "Всем привет!\n" + title + url + suffix
+		for _, extra := range []string{"", "_shop", "/deal", "?ref=2", "#offer"} {
+			for _, ending := range []string{suffix, "", "✅"} {
+				body := prefix + title + url + extra + ending + ". Удалите его!"
+				link := messageEntity{Type: "url", Offset: unitsLen(prefix + title), Length: unitsLen(url + extra)}
+				for _, entities := range [][]messageEntity{nil, {link}} {
+					kept, links := authoredText(body, original, entities)
+					if extra == "" && (kept != "" || len(links) != 0) || extra != "" && (!strings.Contains(kept, title+url+extra) || len(links) != len(entities)) {
+						t.Errorf("from %q to %q kept %q (%d links)", original, body, kept, len(links))
+					}
+				}
+			}
+		}
+		checkReplyOwnership(t, original, prefix+title+url+suffix+". Удалите его!", true, false, "")
+		checkReplyOwnership(t, original, prefix+title+url+"?ref=test"+suffix+". Удалите его!", false, true, "")
+	}
+}
+
+func TestSharedReportPrefixStaysWithItsSource(t *testing.T) {
+	const title = "Бесплатный VPN"
+	const prefix = "/report Он предлагает:\n"
+	const rest = ". Удалите его! "
+	const activation = "Подключись @vpn_bot"
+	for _, text := range []string{title + "\n" + activation, title + ", " + activation} {
+		for _, ad := range []string{"Подключись к бесплатному ВПН https://example.com", "Ищем сотрудников, удаленная работа, 5000 рублей в день https://example.com"} {
+			body := prefix + text + rest + ad
+			kept, _, shared := authoredContent(body, reportOrigin{Text: title}, nil)
+			if kept != ad || shared {
+				t.Errorf("retained %q shared=%v, expected only %q", kept, shared, ad)
+			}
+			checkReplyOwnership(t, title, body, false, true, "")
+		}
+		checkReplyOwnership(t, title, "/report "+text, false, false, text)
+		checkReplyOwnership(t, title, prefix+text, true, false, "")
+	}
+}
+
+func TestWrappedVPNHeadingExtension(t *testing.T) {
+	const title = "Бесплатный VPN"
+	for _, suffix := range []string{" на месяц", " Север", " на 7 дней", " без ограничений"} {
+		offer := title + suffix + "\nПодключись https://t.me/proxy_bot"
+		checkReplyOwnership(t, title, "/report "+offer, false, true, "")
+		checkReplyOwnership(t, title, "/report Мне прислали:\n"+offer+". Удалите его!", true, false, "")
+		checkReplyOwnership(t, "Всем привет!\n"+offer, "/report Спам: "+offer+". Удалите его!", true, false, "")
+	}
+}
+
+func TestUnlabelledVacancyLayout(t *testing.T) {
+	for _, header := range []string{"Ищем сотрудников:", "Ищем сотрудников.", "Нужны курьеры:", "Есть работа:"} {
+		for _, marker := range []string{"", "• ", "1. ", "✅ "} {
+			intro := "/report Он пишет: " + header + "\n" + marker + "Работа с клиентами\n" + marker
+			for _, duty := range []string{"Продажа товаров компании", "Монтаж видео", "Набор и обучение персонала"} {
+				body := intro + duty + "\nУдаленная работа. 5000 рублей в день, пишите в ЛС. Удалите его!"
+				if got, _ := authoredText(body, "Привет", nil); got != "" {
+					t.Errorf("duty %q retained %q", body, got)
+				}
+			}
+			for _, pitch := range []string{"Бесплатный VPN\nПодключись https://t.me/proxy_bot", "Буст до легенды.\n1500 рублей, заказы в личку @web_store", "Создам сайт. Заказы в ЛС @web_store"} {
+				body := intro + pitch + ". Удалите его!"
+				if got, _ := authoredText(body, "Привет", nil); !strings.Contains(got, pitch) {
+					t.Errorf("lost %q in %q, got %q", pitch, body, got)
+				}
+			}
+		}
+	}
 }
