@@ -76,17 +76,57 @@ func sameDestinations(a, b []string) bool {
 	})
 }
 
+var thousandsGroup = regexp.MustCompile(`^[0-9]{3}(?:[^0-9]|$)`)
+
+// Compare spelling and layout without rewriting the text used by the
+// detector. URL paths, referral codes and handles remain significant.
+// Regex offsets in the comparison string map back to the original bytes,
+// then to Telegram UTF-16 offsets when removing the matching span.
+func reportCopyText(value string) (string, []int) {
+	var b strings.Builder
+	b.Grow(len(value))
+	offsets := make([]int, 0, len(value)+1)
+	urls := messageURLPattern.FindAllStringIndex(value, -1)
+	for i, r := range value {
+		if len(urls) > 0 && i >= urls[0][1] {
+			urls = urls[1:]
+		}
+		if len(urls) == 0 || i < urls[0][0] {
+			switch {
+			case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Mn, r):
+				continue
+			case r == 'ё', r == 'Ё':
+				r = 'е'
+			case unicode.IsSpace(r) && i > 0 && value[i-1] >= '0' && value[i-1] <= '9' && thousandsGroup.MatchString(value[i+utf8.RuneLen(r):]):
+				continue
+			case unicode.Is(unicode.So, r), unicode.Is(unicode.Sk, r), strings.ContainsRune(",.;:!?…–—", r):
+				r = ' '
+			}
+		}
+		b.WriteRune(r)
+		for len(offsets) < b.Len() {
+			offsets = append(offsets, i)
+		}
+	}
+	return b.String(), append(offsets, len(value))
+}
+
 // A copy can be surrounded by free-form comments. Match the intact
 // source before applying entity offsets. Neither a fragment of a word
 // nor the beginning of a longer offer is a complete copied message.
 // Return true for a product prefix shared with an ambiguous new offer.
 func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) bool {
 	text := u.Visible()
-	original := reportSource(raw)
+	copySource := func(s string) string {
+		folded, _ := reportCopyText(s)
+		return reportSource(folded)
+	}
+	original := copySource(raw)
 	if original == "" {
 		return false
 	}
-	if len(added) == 0 && strings.EqualFold(reportSource(text), original) && sameDestinations(extractURLs(text), extractURLs(original)) {
+	view, offsets := reportCopyText(text)
+	if len(added) == 0 && strings.EqualFold(reportSource(view), original) && sameDestinations(extractURLs(text), extractURLs(original)) {
 		clear(u)
 		return false
 	}
@@ -95,7 +135,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 	copies := make(map[string]string)
 	var alternatives []string
 	add := func(part string) {
-		part = reportSource(part)
+		part = copySource(part)
 		key := strings.ToLower(part)
 		words := strings.Fields(part)
 		if part == "" || copies[key] != "" || (part != original && len(words) < 2 && !messageURLPattern.MatchString(part)) {
@@ -107,7 +147,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		}
 		alternatives = append(alternatives, strings.Join(words, `[\s\p{Z}]+`))
 	}
-	add(original)
+	add(raw)
 	// Keep an invitation and the destination on its next line together.
 	// Matching the invitation first would strip the pitch from a new URL.
 	paired := make(map[string]bool)
@@ -122,7 +162,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		dest := reportSource(part)
 		if previous != "" && len(strings.Fields(dest)) == 1 &&
 			(messageURLPattern.MatchString(dest) || invitationHandle.MatchString(dest)) {
-			paired[reportSource(previous)] = true
+			paired[copySource(previous)] = true
 			add(previous + " " + dest)
 			add(reportSource(previous) + " " + dest)
 			return
@@ -140,8 +180,9 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		return false
 	}
 	var sharedPrefix, copied bool
-	for _, match := range pattern.FindAllStringIndex(text, -1) {
-		before, after := text[:match[0]], text[match[1]:]
+	for _, match := range pattern.FindAllStringIndex(view, -1) {
+		lo, hi := offsets[match[0]], offsets[match[1]]
+		before, after := text[:lo], text[hi:]
 		prev, _ := utf8.DecodeLastRuneInString(before)
 		if before != "" && (unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_') {
 			continue
@@ -155,8 +196,8 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		if unicode.IsLetter(next) || unicode.IsDigit(next) || next == '_' {
 			continue
 		}
-		fragment := text[match[0]:match[1]]
-		source := copies[strings.ToLower(reportSource(fragment))]
+		fragment := text[lo:hi]
+		source := copies[strings.ToLower(reportSource(view[match[0]:match[1]]))]
 		if source == "" {
 			continue
 		}
@@ -164,12 +205,12 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 		wordCount := len(strings.Fields(source))
 		fullSource := wordCount > 2 || len(urls) > 0
 		start, length := unitsLen(before), unitsLen(fragment)
-		// A generic contact line is not a quotation when it is part
-		// of a new hiring instruction. Stripping "пишите в ЛС" would
+		// Reusing a rate or a generic contact line is not a quotation
+		// when it is part of a new vacancy. Stripping "пишите в ЛС" would
 		// turn a recruiter into the addressee of a moderator request.
 		// Consult the still-visible text. Earlier copied sentences
 		// cannot establish that the reporter is the one hiring.
-		if reportedDestination.MatchString(source) && hiringVoice.MatchString(u[:start].Visible()) {
+		if (reportedDestination.MatchString(source) || reportedTerms.MatchString(source) || reportedPrice.MatchString(source)) && hiringVoice.MatchString(u[:start].Visible()) {
 			continue
 		}
 		if hiringVoice.MatchString(source) && extendsHiringContact(before, fragment, after, u, start+length, added) {
@@ -187,7 +228,7 @@ func maskReportCopy(u telegramapi.TextMask, raw string, added []messageEntity) b
 			}); i >= 0 {
 				rest = rest[:i]
 			}
-			if !sameDestinations(urls, extractURLs(text[match[0]:match[1]]+rest)) {
+			if !sameDestinations(urls, extractURLs(fragment+rest)) {
 				continue
 			}
 		}
@@ -498,7 +539,7 @@ const staffInbox = `(?:\s+` + inbox + `)?`
 var staffContact = regexp.MustCompile(`(?i)(?:^|[^\pL])((?:` +
 	`(?:(?:на)?пиши(?:те)?|(?:на)?писать|обращай(?:ся|тесь) к|(?:связь|связи|связаться) с|подробности у)` +
 	staffInbox + `\s+(?:наш(?:ему|им|его)\s+)?` + staffRole + `(?:у|ом|а)|` +
-	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)` + staffInbox + `[\s,:!—–-]+` + salesHandle + `)`)
+	`(?:наш\s+|контакты?[\s:—-]+)` + staffRole + `)` + staffInbox + `[\s,:!—–-]+` + saleAddress + `)`)
 
 // A copied vacancy extended with a new recruiter destination must
 // stay intact, just like an invitation with a changed URL. The contact
@@ -612,8 +653,7 @@ func extendsHiringContact(before, fragment, after string, u telegramapi.TextMask
 		}
 		anchor := u[link.Offset : link.Offset+link.Length].Visible()
 		prefix := reportSource(strings.TrimLeft(u[end:link.Offset].Visible(), " .,!?:;–—-…\t\r\n"))
-		if !reportNarrative(anchor) && (own || recruiterCaption.MatchString(anchor) || recruiterCaption.MatchString(prefix)) &&
-			(prefix == "" || recruiterCaption.MatchString(prefix)) {
+		if !reportNarrative(anchor) && (own || (recruiterCaption.MatchString(anchor) && prefix == "") || recruiterCaption.MatchString(prefix)) {
 			return true
 		}
 	}
@@ -731,7 +771,9 @@ func (topics reportTopics) independentOffer(passage string, hasLink bool) bool {
 	if topics.job && jobSignal(signal) {
 		return hiringVoice.MatchString(passage)
 	}
-	if hasLink && !topics.shared(passage) {
+	// A provisional offer still needs the classifier. Its destination
+	// may be a Telegram handle or DM instruction rather than a URL.
+	if !topics.shared(passage) && (hasLink || slices.Contains(signal.ReasonCodes, detection.ReasonShortSolicitation)) {
 		return true
 	}
 	for _, reason := range signal.ReasonCodes {
@@ -977,6 +1019,24 @@ func visitReportClauses(u telegramapi.TextMask, text string, visit func(string, 
 	emit(len(text))
 }
 
+// A linked label can wrap onto the following line. Do not borrow a
+// link from a separate sentence or an attachment offered as evidence.
+func linkedRecruiter(u telegramapi.TextMask, links []messageEntity, start, end int) bool {
+	for _, link := range links {
+		if link.Type != "text_link" || link.Offset < start || link.Length <= 0 ||
+			link.Offset > len(u)-link.Length || postReference.MatchString(link.URL) {
+			continue
+		}
+		if link.Offset >= end && strings.TrimSpace(u[end:link.Offset].Visible()) != "" {
+			continue
+		}
+		if !proofLabel.MatchString(u[link.Offset : link.Offset+link.Length].Visible()) {
+			return true
+		}
+	}
+	return false
+}
+
 // Within a complaint the default attribution is to the reported user.
 // Keep each independent solicitation and its supporting sentences. A
 // moderator request separates two passages: a new ad after that request
@@ -984,7 +1044,7 @@ func visitReportClauses(u telegramapi.TextMask, text string, visit func(string, 
 func maskReportNarrative(u telegramapi.TextMask, original string, links []messageEntity) bool {
 	text := u.Visible()
 	topics := topicsOf(original, text)
-	if at, _ := detection.OfferAttribution(text); at < 0 && !reportNarrative(text) && !topics.shared(text) {
+	if at, _ := detection.OfferAttribution(text); at < 0 && !reportNarrative(text) && !reportRequest.MatchString(text) && !topics.shared(text) {
 		return false
 	}
 	offset, passageStart := 0, 0
@@ -1015,6 +1075,16 @@ func maskReportNarrative(u telegramapi.TextMask, original string, links []messag
 		}
 		n := unitsLen(sentence)
 		narrative := reportNarrative(sentence)
+		// After a copied vacancy has been removed a staff address is a
+		// moderator request. Only an intact hiring passage can own that
+		// instruction, including when the recruiter uses a text_link.
+		if reportRequest.MatchString(sentence) && (staffContact.MatchString(sentence) || recruitingStaff.MatchString(sentence)) {
+			if !hiringVoice.MatchString(u[passageStart : offset+n].Visible()) {
+				narrative = true
+			} else if recruitingStaff.MatchString(sentence) && linkedRecruiter(u, links, offset, offset+n) {
+				narrative = reportNarrative(recruitingStaff.ReplaceAllString(sentence, " "))
+			}
+		}
 		affirmative := negatedInvitation.ReplaceAllString(sentence, " ")
 		// A seller destination must be bound to the listing itself.
 		// The position of an @mention relative to "напишите" cannot

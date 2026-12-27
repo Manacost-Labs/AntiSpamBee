@@ -1298,6 +1298,15 @@ func TestReportRecruitmentAuthorship(t *testing.T) {
 		source, tail string
 		promoting    bool
 	}{
+		{remote, "Удалите его! Ищем сотрудников, удалённая работа, 5000 рублей в день, пишите в ЛС\nНапишите модератору @moderator", false},
+		{"📢 " + remote, "Удалите его! " + remote + "\nНапишите модератору @moderator", false},
+		{strings.Replace(remote, "сотрудников", "сотру\u200bдников", 1), "Удалите его! " + remote + "\nНапишите модератору @moderator", false},
+		{"📣 " + remote, "Удалите его! 📌 Ищем сотру\u2060дников — удалённая работа, 5000 рублей в день, пишите в ЛС!\nНапишите модератору @moderator", false},
+		{remote, "Удалите его! " + remote + "\nНапишите модератору https://t.me/moderator", false},
+		{remote, "Спам: " + remote + ". Пишите в ЛС администратору\nhttps://t.me/moderator. Что делать?", false},
+		{remote, "Спам: " + remote + "\nНапишите модератору https://t.me/moderator", false},
+		{remote, "Удалите его! Ищем сотрудников. Удаленная работа. 5 000 рублей в день. Пишите в ЛС\nНапишите модератору @moderator", false},
+		{delivery, "Спам: Нужны люди для доставки заказов, оплата 13000 рублей за смену, пишите в ЛС. Удалите его!", false},
 		{"Ищем сотрудников, удаленная работа, 5000 рублей в день", "Удалите его! Ищем сотрудников, удаленная работа, 5000 рублей в день, Напишите модератору @moderator", false},
 		{"Нужны курьеры. Оплата 13000 рублей за смену", "Удалите его! Нужны курьеры. Оплата 13000 рублей за смену — Напишите модератору\n@helper", false},
 		{delivery, "Он предлагает: Не открываются сайты? Телеграм заблокирован? Не работают звонки? Пропадает связь? Подключись к бесплатному VPN https://example.com. Удалите его!", false},
@@ -1584,6 +1593,7 @@ func TestReportCopyEvidenceAndHiringContacts(t *testing.T) {
 	const original = "Ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
 	const proof = "https://example.com/screenshot.png"
 	const ad = "https://example.com/hire"
+	const recruiter = "https://t.me/recruiter"
 	const copied = "/report Спам: " + original
 	const hiring = "/report Удалите его, а мы ищем сотрудников, удаленная работа, 5000 рублей в день, пишите в ЛС"
 	type reportCase struct {
@@ -1594,6 +1604,15 @@ func TestReportCopyEvidenceAndHiringContacts(t *testing.T) {
 		{copied + ". вот как было. Удалите его!", "вот как было", proof, ""},
 		{copied + "\n" + proof + ". Это мошенник. Удалите его!", proof, "", ""},
 		{copied + " " + proof + " это опять он. Удалите его!", proof, "", ""},
+		{hiring + " нашему администратору " + recruiter, recruiter, "", recruiter},
+		{hiring + ". Напишите нашему администратору " + recruiter, recruiter, "", recruiter},
+		{hiring + ". Напишите нашему администратору\nt.me/recruiter", "", "", "t.me/recruiter"},
+		{hiring + ". Напишите нашему администратору\n" + ad, ad, "", ad},
+		{hiring + ". Напишите нашему администратору здесь", "здесь", recruiter, recruiter},
+		{hiring + ". Напишите нашему администратору\nпо этой ссылке", "по этой ссылке", recruiter, recruiter},
+		{hiring + " нашему администратору здесь", "здесь", recruiter, recruiter},
+		{copied + ". Напишите нашему администратору здесь", "здесь", recruiter, ""},
+		{copied + ". Напишите модератору здесь, чтобы забанили спамера!", "здесь", recruiter, ""},
 		{hiring + ". Наш менеджер @agent, пишите в ЛС", "", "", "@agent"},
 		{copied + ". скриншот переписки. Удалите его!", "скриншот", proof, ""},
 		{copied + " " + proof + " (доказательство). Удалите его!", "", "", ""},
@@ -1710,6 +1729,64 @@ func TestReportKeepsCompleteContactInstruction(t *testing.T) {
 				got, _ := authoredText("/report Удалите его! "+ad, original, nil)
 				if reportSource(got) != reportSource(ad) {
 					t.Errorf("shared contact removed from %q, got %q", ad, got)
+				}
+			}
+		}
+	}
+}
+
+func TestReportCopyFormattingKeepsDestinations(t *testing.T) {
+	const prefix = "/report 👋 Это спам: "
+	const origin = "📢 Подключись к удалённому VPN "
+	const pitch = "Подключись к уда\u200bленному VPN "
+	for _, dest := range []string{"https://example.com/ёлка", "https://example.com/елка", "https://example.com/ёлка?ref=2", "@other_bot"} {
+		got, _ := authoredText(prefix+pitch+dest+". Удалите его!", origin+"https://example.com/ёлка", nil)
+		if (dest == "https://example.com/ёлка" && got != "") || (dest != "https://example.com/ёлка" && !strings.Contains(got, pitch+dest)) {
+			t.Errorf("address %q retained as %q", dest, got)
+		}
+	}
+	const extra = "Подключись к бесплатному VPN здесь"
+	before := prefix + pitch + "здесь. Удалите его! "
+	links := []messageEntity{
+		{Type: "text_link", Offset: unitsLen(prefix + pitch), Length: 5, URL: "https://example.com/original"},
+		{Type: "text_link", Offset: unitsLen(before+extra) - 5, Length: 5, URL: "https://example.com/new"},
+	}
+	source := reportOrigin{Text: origin + "здесь", Entities: links[:1]}
+	got, kept, _ := authoredContent(before+extra, source, links)
+	if !strings.Contains(got, extra) || strings.Contains(got, pitch) || len(kept) != 1 || kept[0] != links[1] {
+		t.Errorf("link attribution %q %v", got, kept)
+	}
+}
+
+func TestReportTrialStillRequiresConfirmation(t *testing.T) {
+	for _, chat := range []int64{-1001, -1002} {
+		for _, score := range []float64{0, .96} {
+			for _, trial := range []string{"Наш VPN, 7 дней бесплатно @proxy_bot", "В.П.Н. 7 дней бесплатно @proxy_bot", "Наш VPN, 7 дней бесплатно https://t.me/proxy_bot"} {
+				st, cmd := &recordingStore{}, &commandStoreStub{}
+				model := &contentAnalyzerStub{signal: availableSignal(detection.SemanticMessageDetector, score, .96, 1)}
+				p, err := NewProcessor(st, &profileFetcherStub{}, detection.NewProfileDetector(), WithContentAnalyzer(model, &imageDownloaderStub{}, chat), WithAdvertisingAutoban(chat, model),
+					WithPolicyStore(&communityPolicyStub{policy: CommunityPolicy{ProtectionLevel: "STRICT", AutomaticActionsEnabled: true, AutobanEnabled: true, ModeratorChatID: 501}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := NewCommandRouter(cmd, &commandTelegramStub{}, p, 501, "AntiSpamBeeBot")
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := telegramEvent(fmt.Sprintf(`{"message":{"message_id":7,"from":{"id":42},"chat":{"id":%d,"type":"supergroup"},"text":%q,"reply_to_message":{"message_id":6,"from":{"id":19},"text":"Привет"}}}`, chat, "/report Удалите его! "+trial))
+				if err = r.Process(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				got := st.outcome
+				if cmd.reportedUser != 0 || !strings.Contains(model.input.Message.Text, trial) || strings.Contains(model.input.Message.Text, "Удалите") ||
+					(score == 0 && (len(got.Actions) != 0 || got.Decision.AuthorizedAction != ActionReview)) ||
+					(score > 0 && !hasAction(got, ActionDeleteMessage)) {
+					t.Errorf("group=%d score=%.2f trial %q report=%d model=%q result=%s", chat, score, trial, cmd.reportedUser, model.input.Message.Text, got.Decision.AuthorizedAction)
+				}
+				for _, a := range got.Actions {
+					if a.Target != (ActionTarget{Kind: TargetMessage, ChatID: chat, UserID: 42, MessageID: 7}) {
+						t.Errorf("wrong target %+v", a.Target)
+					}
 				}
 			}
 		}
